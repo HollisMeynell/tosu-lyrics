@@ -1,5 +1,5 @@
 import { batch, createSignal } from "solid-js";
-import { AlignType, Pair, SettingsDto } from "@/types/globalTypes";
+import { AlignType, LyricMotion, Pair, SettingsDto } from "@/types/globalTypes";
 import { alignmentOptions, FontShape, Shadow } from "@/types/globalTypes";
 import { DEFAULT_LYRIC_LINES, normalizeLyricLines } from "@/utils/lyricLines";
 
@@ -9,6 +9,21 @@ export const DEFAULT_TEXT_COLOR = {
 };
 
 export const DEFAULT_FONT_SIZE: Pair<number> = { first: 3, second: 2 };
+
+export const DEFAULT_MOTION: LyricMotion = {
+    transition: "scroll",
+    easing: "smooth",
+    durationMs: 300,
+    character: "none",
+    staggerMs: 0,
+    progress: false,
+    progressColor: "#ff8cc6",
+};
+
+export const [motion, setMotion] = createSignal(DEFAULT_MOTION);
+
+export const applyMotion = (value?: Partial<LyricMotion>) =>
+    setMotion({ ...DEFAULT_MOTION, ...value });
 
 /**
  * 阴影默认值：主 / 副都**开启**、纯黑，偏移与模糊都是 3px。
@@ -98,6 +113,7 @@ export const applySettings = (settings: SettingsDto) => {
         setAlignment(settings.alignment);
         setUseTranslationAsMain(settings.translationMain);
         setShowSecond(settings.secondShow);
+        applyMotion(settings.motion);
         // 缺失 / 越界 / 偶数都在这里收敛成合法奇数，渲染层不再自己判断
         setLyricLines(normalizeLyricLines(settings.lyricLines));
         setShadow({

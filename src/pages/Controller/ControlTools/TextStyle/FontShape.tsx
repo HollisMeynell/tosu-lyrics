@@ -64,13 +64,14 @@ const ShapeSlider: Component<{
     const shown = () => preview() ?? props.value;
 
     return (
-        <div class="flex flex-row items-center gap-2">
+        <div class="w-full flex items-center gap-2">
             <span class="text-sm text-gray-500 w-10 shrink-0">
                 {props.slider.label}
             </span>
             <input
                 type="range"
-                class="w-24 md:w-28 accent-[#ec4899] cursor-pointer disabled:cursor-not-allowed"
+                class="flex-1 disabled:cursor-not-allowed"
+                aria-label={props.slider.label}
                 title={props.slider.title}
                 min={props.slider.min}
                 max={props.slider.max}
@@ -84,7 +85,7 @@ const ShapeSlider: Component<{
                     props.onCommit(value);
                 }}
             />
-            <span class="text-sm text-gray-500 w-12 tabular-nums">
+            <span class="text-sm text-gray-500 w-12 text-right tabular-nums">
                 {props.slider.format(shown())}
             </span>
         </div>
@@ -108,15 +109,15 @@ export default function FontShapeEditor(props: FontShapeProps) {
     };
 
     return (
-        <div class="flex flex-col gap-4">
+        <div class="border-t border-[var(--edge)] pt-2">
             <button
                 type="button"
-                class="-mx-2 flex w-full flex-row items-center gap-3 rounded-md px-2 py-1 text-left cursor-pointer select-none transition-colors hover:bg-gray-100 dark:hover:bg-gray-800/60"
+                class="min-h-11 flex w-full items-center gap-3 rounded-md text-left cursor-pointer select-none transition-colors hover:text-[var(--accent)]"
                 aria-expanded={expanded()}
                 aria-controls="font-shape-panel"
                 onClick={() => setExpanded((v) => !v)}
             >
-                <h2 class="text-xl font-normal">字形</h2>
+                <span class="font-medium">字形</span>
                 <span class="ml-auto flex flex-row items-center gap-1 text-sm text-gray-500">
                     {expanded() ? "收起" : "展开"}
                     <svg
@@ -136,8 +137,6 @@ export default function FontShapeEditor(props: FontShapeProps) {
                     </svg>
                 </span>
             </button>
-            <hr class="w-24 border-gray-400 dark:border-gray-600" />
-
             <div
                 id="font-shape-panel"
                 inert={!expanded()}
@@ -149,7 +148,7 @@ export default function FontShapeEditor(props: FontShapeProps) {
                     <div class="flex flex-col gap-3 pb-1">
                         <For each={["first", "second"] as const}>
                             {(order) => (
-                                <div class="flex flex-row items-center gap-3 flex-wrap">
+                                <div class="flex flex-col gap-1">
                                     <p>
                                         {order === "first"
                                             ? "主歌词:"

@@ -60,13 +60,13 @@ export default function Controller(props: FontProps) {
     };
 
     return (
-        <div class="flex flex-col items-start gap-4">
-            <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-19">
+        <div class="flex flex-col w-full gap-4">
+            <div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-19">
                 <h2 class="text-xl font-normal">
                     {shared() ? "歌词字体" : "主歌词字体"}
                 </h2>
                 <FontPicker
-                    class="w-56"
+                    class="w-full md:w-56"
                     options={options()}
                     value={font()}
                     disabled={props.disabled}
@@ -76,10 +76,10 @@ export default function Controller(props: FontProps) {
 
             {/* 共用模式下副歌词跟随主字体，整行（标签 + 下拉）直接隐藏 */}
             <Show when={!shared()}>
-                <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-19">
+                <div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-19">
                     <h2 class="text-xl font-normal">副歌词字体</h2>
                     <FontPicker
-                        class="w-56"
+                        class="w-full md:w-56"
                         options={options()}
                         value={secondFont()}
                         disabled={props.disabled}

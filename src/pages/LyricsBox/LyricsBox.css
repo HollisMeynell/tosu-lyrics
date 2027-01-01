@@ -1,0 +1,162 @@
+.lyric-stage {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    width: 100%;
+    overflow: hidden;
+    user-select: none;
+    pointer-events: none;
+    --lyric-in: 0%;
+    --lyric-out: 0%;
+}
+
+.lyric-window {
+    width: 100%;
+    position: relative;
+    overflow: hidden;
+}
+
+@media (pointer: coarse) {
+    .lyric-stage {
+        font-size: min(
+            1rem,
+            calc(
+                (
+                        100dvh - env(safe-area-inset-top) -
+                            env(safe-area-inset-bottom)
+                    ) /
+                    var(--lyric-em-height)
+            )
+        );
+        padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    }
+}
+
+.lyric-page,
+.lyric-loading {
+    position: absolute;
+    inset: 0 min(2.5em, 5%);
+    display: flex;
+    align-items: center;
+    list-style: none;
+}
+
+.lyric-row {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    transform-origin: var(--lyric-align) center;
+}
+
+.lyric-text {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: var(--lyric-justify);
+    width: 100%;
+    line-height: 1.1;
+    white-space: pre;
+}
+
+.lyric-ink {
+    flex: none;
+    width: max-content;
+    transform-origin: var(--lyric-align) center;
+    color: var(--lyric-color);
+}
+
+.lyric-glyph {
+    display: inline-block;
+    transform-origin: center 75%;
+}
+
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+    .lyric-sweep {
+        background-image: linear-gradient(
+            to right,
+            var(--lyric-progress) 50%,
+            var(--lyric-color) 50%
+        );
+        background-size: 200% 100%;
+        background-position: 100% 0;
+        background-clip: text;
+        -webkit-background-clip: text;
+        color: transparent;
+    }
+}
+
+.lyric-secondary {
+    height: 0;
+    opacity: 0;
+}
+
+.is-active .lyric-secondary {
+    height: var(--lyric-sub-height);
+    margin-top: 0.5em;
+    opacity: 1;
+}
+
+.lyric-loading .lyric-ink {
+    letter-spacing: 0.4em;
+    margin-right: -0.4em;
+}
+
+.is-scrolling .lyric-row,
+.is-scrolling .lyric-secondary {
+    transition-property: transform, opacity, height, margin-top;
+    transition-duration: var(--lyric-duration);
+    transition-timing-function: var(--lyric-curve);
+}
+
+.lyric-stage[data-transition="slideLeft"] {
+    --lyric-in: min(40%, 18em);
+    --lyric-out: max(-40%, -18em);
+}
+
+.lyric-stage[data-transition="slideRight"] {
+    --lyric-in: max(-40%, -18em);
+    --lyric-out: min(40%, 18em);
+}
+
+.is-switching .lyric-page {
+    animation: lyric-enter var(--lyric-duration) var(--lyric-curve) both;
+}
+
+.is-switching .lyric-page.is-leaving {
+    animation-name: lyric-exit;
+}
+
+@keyframes lyric-enter {
+    from {
+        transform: translateX(var(--lyric-in));
+        opacity: 0;
+    }
+    to {
+        transform: translateX(0);
+        opacity: 1;
+    }
+}
+
+@keyframes lyric-exit {
+    from {
+        transform: translateX(0);
+        opacity: 1;
+    }
+    to {
+        transform: translateX(var(--lyric-out));
+        opacity: 0;
+    }
+}
+
+.is-blinking .lyric-row.is-active {
+    animation: lyric-blink 500ms steps(2, jump-none) infinite;
+}
+
+@keyframes lyric-blink {
+    to {
+        opacity: 0;
+    }
+}

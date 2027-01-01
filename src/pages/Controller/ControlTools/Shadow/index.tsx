@@ -1,8 +1,7 @@
 import { ColorSelector } from "@/components/ui";
-import { createSignal, For, Show, onMount } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { shadow } from "@/stores/settingsStore";
-import { createSettingsController } from "@/hooks/useSettings";
-import type { Shadow } from "@/types/globalTypes";
+import type { SettingsPatch, Shadow } from "@/types/globalTypes";
 
 const KIND_LABEL = { first: "主歌词", second: "副歌词" } as const;
 type Kind = keyof typeof KIND_LABEL;
@@ -11,9 +10,10 @@ const OFFSET_MIN = -20;
 const OFFSET_MAX = 20;
 const BLUR_MAX = 30;
 
-export default function ShadowPage() {
-    const settings = createSettingsController();
-
+export default function ShadowPage(settings: {
+    update: (patch: SettingsPatch) => Promise<boolean>;
+    disabled: boolean;
+}) {
     const value = (kind: Kind): Shadow => shadow()[kind];
 
     const commit = (kind: Kind, next: Partial<Shadow>) => {
@@ -29,23 +29,19 @@ export default function ShadowPage() {
     const toggleEnable = (kind: Kind, enabled: boolean) =>
         commit(kind, { enable: enabled });
 
-    onMount(() => void settings.load());
-
     const KindEditor = (props: { kind: Kind }) => {
         const v = () => value(props.kind);
         return (
-            <div class="flex flex-col gap-3 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-                <div class="flex flex-row items-center gap-3 flex-wrap">
-                    <h3 class="text-xl font-normal">
-                        {KIND_LABEL[props.kind]}
-                    </h3>
+            <div class="flex flex-col gap-3 p-3 rounded-xl border border-[var(--edge)]">
+                <div class="flex flex-row items-center gap-3 flex-wrap text-sm">
+                    <h3 class="font-medium">{KIND_LABEL[props.kind]}</h3>
                     <button
                         class={`px-3 py-1 min-h-11 select-none rounded border transition-colors ${
                             v().enable
                                 ? "border-red-400 text-red-600 dark:text-red-400"
                                 : "border-green-500 text-green-700 dark:text-green-400"
                         }`}
-                        disabled={settings.saving()}
+                        disabled={settings.disabled}
                         onClick={() => toggleEnable(props.kind, !v().enable)}
                     >
                         {v().enable ? "关闭阴影" : "开启阴影"}
@@ -58,7 +54,7 @@ export default function ShadowPage() {
                             颜色
                             <ColorSelector
                                 value={v().color}
-                                disabled={settings.saving()}
+                                disabled={settings.disabled}
                                 onCommit={(value) =>
                                     commit(props.kind, { color: value })
                                 }
@@ -98,12 +94,13 @@ export default function ShadowPage() {
                                     </span>
                                     <input
                                         type="range"
-                                        class="grow max-w-64 h-11"
+                                        class="flex-1 min-w-0 h-11"
+                                        aria-label={`${KIND_LABEL[props.kind]} ${slider.label}`}
                                         min={slider.min}
                                         max={slider.max}
                                         step="1"
                                         value={v()[slider.key]}
-                                        disabled={settings.saving()}
+                                        disabled={settings.disabled}
                                         onChange={(e) =>
                                             commit(props.kind, {
                                                 [slider.key]: Number(
@@ -134,26 +131,24 @@ export default function ShadowPage() {
     };
 
     return (
-        <div class="flex flex-col gap-4">
+        <div class="border-t border-[var(--edge)] pt-2">
             <button
                 type="button"
-                class="-mx-2 flex w-full flex-row items-center gap-3 rounded-md px-2 py-1 text-left cursor-pointer select-none transition-colors hover:bg-gray-100 dark:hover:bg-gray-800/60"
+                class="min-h-11 flex w-full items-center gap-3 rounded-md text-left cursor-pointer select-none transition-colors hover:text-[var(--accent)]"
                 aria-expanded={expanded()}
                 aria-controls="shadow-settings-panel"
                 onClick={() => setExpanded((v) => !v)}
             >
-                <h2 class="text-xl font-normal">阴影</h2>
-                <Show when={!settings.loading() && !settings.error()}>
-                    <span
-                        class={`text-sm ${
-                            summary() === "已关闭"
-                                ? "text-gray-500"
-                                : "text-green-600 dark:text-green-400"
-                        }`}
-                    >
-                        {summary()}
-                    </span>
-                </Show>
+                <span class="font-medium">阴影</span>
+                <span
+                    class={`text-sm ${
+                        summary() === "已关闭"
+                            ? "text-gray-500"
+                            : "text-green-600 dark:text-green-400"
+                    }`}
+                >
+                    {summary()}
+                </span>
                 <span class="ml-auto flex flex-row items-center gap-1 text-sm text-gray-500">
                     {expanded() ? "收起" : "展开"}
                     <svg
@@ -173,8 +168,6 @@ export default function ShadowPage() {
                     </svg>
                 </span>
             </button>
-            <hr class="w-24 border-gray-400 dark:border-gray-600" />
-
             <div
                 id="shadow-settings-panel"
                 inert={!expanded()}
@@ -184,21 +177,8 @@ export default function ShadowPage() {
             >
                 <div class="min-h-0 overflow-hidden">
                     <div class="flex flex-col gap-4 pb-1">
-                        <Show when={settings.error()}>
-                            <div class="px-4 py-2 rounded-md bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 text-sm w-fit">
-                                修改未生效（已保留原值）：{settings.error()}
-                            </div>
-                        </Show>
-
-                        <Show
-                            when={!settings.loading()}
-                            fallback={
-                                <p class="text-gray-500">正在读取设置…</p>
-                            }
-                        >
-                            <KindEditor kind="first" />
-                            <KindEditor kind="second" />
-                        </Show>
+                        <KindEditor kind="first" />
+                        <KindEditor kind="second" />
                     </div>
                 </div>
             </div>

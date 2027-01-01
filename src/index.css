@@ -22,40 +22,6 @@ html {
     display: none; /* Chrome, Safari, and Opera */
 }
 
-@layer utilities {
-    @keyframes scroll {
-        0% {
-            transform: translateX(calc(var(--offset, 5%)));
-        }
-        25% {
-            transform: translateX(calc(var(--offset, 5%)));
-        }
-        75% {
-            transform: translateX(calc(var(--offset-f, -5%)));
-        }
-        100% {
-            transform: translateX(calc(var(--offset-f, -5%)));
-        }
-    }
-
-    .animate-scroll {
-        animation: scroll var(--time) linear infinite;
-    }
-
-    @keyframes drawer-in {
-        from {
-            transform: translateX(-100%);
-        }
-        to {
-            transform: translateX(0);
-        }
-    }
-
-    .animate-drawer-in {
-        animation: drawer-in 0.2s ease-out;
-    }
-}
-
 /*
     The default border color has changed to `currentColor` in Tailwind CSS v4,
     so we've added these compatibility styles to make sure everything still

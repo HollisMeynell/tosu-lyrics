@@ -4,12 +4,14 @@ import {
     Component,
     createSignal,
     createMemo,
+    createEffect,
     onCleanup,
 } from "solid-js";
 import { Copy } from "@/assets/Icons";
 import { Button } from "@/components/ui";
 import { createLyricsContentController } from "@/hooks/useLyricsContent";
-import { cursor } from "@/stores/lyricStore";
+import { cursor, lineTiming } from "@/stores/lyricStore";
+import { elapsedMs } from "@/utils/lyricScroll";
 import { LyricLineDto } from "@/services/lyricsContentService";
 
 const stateHint = (state: string | undefined, blocked: boolean) => {
@@ -73,6 +75,20 @@ const CurrentLyrics: Component<{
     const noSong = () => c.noSong();
 
     const offsetShown = () => draggingMs() ?? c.current()?.offset ?? 0;
+    const [remaining, setRemaining] = createSignal(0);
+
+    createEffect(() => {
+        const timing = lineTiming();
+        if (!timing || !currentLines()[cursor() + 1]) return;
+        const refresh = () =>
+            setRemaining(
+                Math.max(0, Math.round(timing.duration - elapsedMs(timing)))
+            );
+        refresh();
+        if (timing.paused) return;
+        const timer = setInterval(refresh, 200);
+        onCleanup(() => clearInterval(timer));
+    });
 
     const copyAll = async () => {
         const text = lines()
@@ -118,8 +134,6 @@ const CurrentLyrics: Component<{
         if (!dragging) return;
         const deltaPx = e.clientY - dragStartY;
         setDraggingMs(dragStartOffset - Math.round(deltaPx * MS_PER_PX));
-        // 拖动过程中立即同步滚动与高亮，不等松手、也不等下一次定时
-        scrollToIndex(activeIndex());
     };
 
     const onDragEnd = async (e: PointerEvent) => {
@@ -133,7 +147,7 @@ const CurrentLyrics: Component<{
         }
         const pending = draggingMs();
         setDraggingMs(null);
-        if (pending === null) return;
+        if (pending === null || e.type === "pointercancel") return;
         if (pending === (c.current()?.offset ?? 0)) return;
         if (await c.updateOffset(pending)) {
             // 偏移已在后端生效，但 current 行号还是拖动前那一份；刷新一次，
@@ -142,25 +156,18 @@ const CurrentLyrics: Component<{
         }
     };
 
-    /**
-     * 阅读区当前应该高亮/滚动到的行。
-     *
-     * 默认用后端算好的当前行（`/api/lyrics/current` 的 `current`）；拖动调整
-     * 偏移时改用它推算：以当前行的开始时间为基准、加上偏移的变化量做线性平移，
-     * 再在现有行时间里找落点 —— 复用现有行时间，不新建时间轴计算。
-     * 偏移与行时间同为**毫秒**，可以直接相减。
-     */
     const activeIndex = createMemo(() => {
-        // 当前行取 WS 实时更新的 `cursor`（与 /lyrics 展示端同一来源）。
-        // 原先用 `c.current()?.current` —— 那是 `/api/lyrics/current` 的一次性
-        // HTTP 快照，页面停留不动时永远不会刷新，于是歌词不会跟着播放滚动。
         const live = cursor();
         const draggingOffset = draggingMs();
         if (draggingOffset === null) return live;
         const rows = lines();
         if (live < 0 || live >= rows.length) return live;
+        const timing = lineTiming();
         const previewTime =
-            rows[live].time + (draggingOffset - (c.current()?.offset ?? 0));
+            rows[live].time +
+            (timing ? elapsedMs(timing) : 0) +
+            draggingOffset -
+            (c.current()?.offset ?? 0);
         let found = 0;
         for (let i = 0; i < rows.length; i++) {
             if (rows[i].time <= previewTime) found = i;
@@ -187,27 +194,30 @@ const CurrentLyrics: Component<{
         if (!el) return;
         // 列表容器带 relative，offsetTop 就是相对列表内容区的偏移
         const target = el.offsetTop - (box.clientHeight - el.clientHeight) / 2;
-        box.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+        const reduced = window.matchMedia(
+            "(prefers-reduced-motion: reduce)"
+        ).matches;
+        box.scrollTo({
+            top: Math.max(0, target),
+            behavior: reduced || dragging ? "auto" : "smooth",
+        });
     };
 
-    const scrollToCurrent = () => {
-        // 拖动调整偏移时持续跟随拖动后的位置
-        if (dragging) {
-            scrollToIndex(activeIndex());
-            return;
-        }
-        // 预览搜索结果时不跟随；用户点了"停止滚动"也不跟随
-        if (isPreviewing() || !autoFollow()) return;
-        scrollToIndex(activeIndex());
-    };
-    const timer = setInterval(() => scrollToCurrent(), 700);
-    onCleanup(() => clearInterval(timer));
+    const shouldFollow = createMemo(
+        () => draggingMs() !== null || (!isPreviewing() && autoFollow())
+    );
+    createEffect(() => {
+        if (shouldFollow() && lines().length) scrollToIndex(activeIndex());
+    });
 
     return (
         <div class="flex flex-col gap-3">
-            <div class="flex flex-row items-center flex-wrap gap-3">
+            <div class="flex flex-row items-center flex-wrap gap-2 md:gap-3">
                 <Show when={lines().length > 0}>
-                    <Button class="px-4 py-1" onClick={copyAll}>
+                    <Button
+                        class="max-md:flex-auto px-2 md:px-4 py-1"
+                        onClick={copyAll}
+                    >
                         <Copy
                             stroke="currentColor"
                             class="mr-2 w-4 h-4 inline"
@@ -217,7 +227,7 @@ const CurrentLyrics: Component<{
                 </Show>
 
                 <Button
-                    class="px-4 py-1"
+                    class="max-md:flex-auto px-2 md:px-4 py-1"
                     onClick={() => c.clear()}
                     disabled={c.saving() || noSong()}
                 >
@@ -225,7 +235,7 @@ const CurrentLyrics: Component<{
                 </Button>
 
                 <Button
-                    class="px-4 py-1"
+                    class="max-md:flex-auto px-2 md:px-4 py-1"
                     onClick={() => setAutoFollow(!autoFollow())}
                 >
                     {autoFollow() ? "停止滚动" : "继续滚动"}
@@ -243,11 +253,12 @@ const CurrentLyrics: Component<{
 
                 <Show when={c.current()}>
                     {(cur) => (
-                        <div class="flex flex-row flex-wrap items-center gap-2 text-sm">
-                            <label>偏移（毫秒）：</label>
+                        <div class="flex flex-row flex-wrap items-center gap-2 text-sm max-md:w-full">
+                            <label for="lyric-offset">偏移（毫秒）：</label>
                             <input
+                                id="lyric-offset"
                                 type="number"
-                                class="w-24 px-2 py-1 min-h-11 text-base border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
+                                class="max-md:flex-1 min-w-0 w-24 px-2 py-1 min-h-11 text-base border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
                                 value={offsetShown()}
                                 onChange={(e) =>
                                     applyOffset(e.currentTarget.value)
@@ -261,10 +272,15 @@ const CurrentLyrics: Component<{
                             >
                                 归零
                             </Button>
-                            <span class="text-gray-500">
-                                当前第 {cur().current} 行 · 距下一行{" "}
-                                {cur().nextTime} 毫秒
-                            </span>
+                            <Show when={currentLines().length && lineTiming()}>
+                                <span class="text-gray-500 tabular-nums max-md:basis-full">
+                                    当前第 {cursor() + 1} 行
+                                    <Show when={currentLines()[cursor() + 1]}>
+                                        {" · 距下一行 "}
+                                        {remaining()} 毫秒
+                                    </Show>
+                                </span>
+                            </Show>
                         </div>
                     )}
                 </Show>
@@ -303,10 +319,10 @@ const CurrentLyrics: Component<{
             </Show>
 
             <Show when={lines().length > 0}>
-                <div class="flex flex-row items-center gap-3 text-xs text-gray-500">
+                <div class="flex flex-col items-start gap-2 md:flex-row md:items-center md:gap-3 text-xs text-gray-500">
                     <Show when={!isPreviewing()}>
                         <span
-                            class="cursor-ns-resize select-none touch-none px-6 py-3 text-base rounded-lg border-2 border-dashed border-gray-400 hover:border-[#ec4899] hover:text-[#ec4899] transition-colors"
+                            class="cursor-ns-resize select-none touch-none px-4 py-2 min-h-11 md:px-6 md:py-3 text-base rounded-lg border md:border-2 border-dashed border-gray-400 hover:border-[#ec4899] hover:text-[#ec4899] transition-colors"
                             onPointerDown={onDragStart}
                             onPointerMove={onDragMove}
                             onPointerUp={onDragEnd}
@@ -329,28 +345,28 @@ const CurrentLyrics: Component<{
 
             <div
                 ref={listRef}
-                class="relative max-h-[420px] overflow-y-auto rounded-md border border-gray-200 dark:border-gray-700 p-2"
+                class="relative max-md:empty:hidden max-h-[clamp(12rem,42dvh,420px)] md:max-h-[420px] overflow-y-auto rounded-md border border-gray-200 dark:border-gray-700 p-1 md:p-2"
             >
                 <For each={lines()}>
                     {(item, index) => (
                         <div
                             data-line={index()}
-                            class={`flex flex-row items-start my-1 gap-3 max-w-[820px] px-2 py-1 rounded ${
+                            class={`flex flex-row items-start my-1 gap-2 md:gap-3 max-w-[820px] px-2 py-1 rounded ${
                                 !isPreviewing() && index() === activeIndex()
                                     ? "bg-pink-50 dark:bg-pink-900/20"
                                     : ""
                             }`}
                         >
-                            <span class="text-xs text-gray-400 w-16 shrink-0 pt-1 text-right tabular-nums">
+                            <span class="text-xs text-gray-400 w-10 md:w-16 shrink-0 pt-1 text-right tabular-nums">
                                 {formatTime(item.time)}
                             </span>
-                            <div class="grow flex flex-col">
+                            <div class="grow min-w-0 wrap-anywhere flex flex-col">
                                 <p
                                     class={
                                         !isPreviewing() &&
                                         index() === activeIndex()
-                                            ? "text-xl text-[#ec4899]"
-                                            : "text-xl"
+                                            ? "text-base md:text-xl text-[#ec4899]"
+                                            : "text-base md:text-xl"
                                     }
                                 >
                                     {item.origin}

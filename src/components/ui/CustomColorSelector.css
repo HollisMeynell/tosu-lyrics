@@ -3,6 +3,11 @@
         8px;
 }
 
+.lyrics-color-input:focus-visible + .lyrics-color-swatch {
+    outline: 2px solid #ec4899;
+    outline-offset: 3px;
+}
+
 #clr-picker {
     border: 1px solid #e5e7eb;
     border-radius: 12px;

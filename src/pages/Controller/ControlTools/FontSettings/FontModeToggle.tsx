@@ -54,13 +54,12 @@ export default function FontModeToggle() {
     };
 
     return (
-        <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-6">
+        <div class="w-full flex items-center justify-between gap-4 md:justify-start md:gap-6">
             <h2 class="text-xl font-normal">共用字体</h2>
-            {/* 只有两个选项：用 w-fit 让容器贴合两格宽度，
-                不要用 min-w（那会在右侧留出一个空格的观感） */}
             <ToggleNSwitch
+                label="共用字体"
                 options={MODE_OPTIONS}
-                class="w-fit"
+                class="w-36"
                 disabled={settings.saving()}
                 selectedValue={shared() ? "shared" : "split"}
                 onUpdateSelectedValue={applyMode}

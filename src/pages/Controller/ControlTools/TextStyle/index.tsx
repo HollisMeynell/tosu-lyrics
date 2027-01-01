@@ -1,28 +1,31 @@
 import { Show, onMount } from "solid-js";
 import { Button, ToggleSwitch, ToggleNSwitch } from "@/components/ui";
-import TextColor from "./TextColor";
-import FontSize from "./FontSize";
-import FontShape from "./FontShape";
-import Shadow from "../Shadow";
-import { AlignType, alignmentOptions } from "@/types/globalTypes";
+import { createSettingsController } from "@/hooks/useSettings";
+import { alignmentOptions, SettingsPatch } from "@/types/globalTypes";
 import {
     alignment,
+    DEFAULT_FONT_SHAPE,
+    DEFAULT_FONT_SIZE,
+    DEFAULT_MOTION,
+    DEFAULT_SHADOW,
+    DEFAULT_TEXT_COLOR,
     lyricLines,
     showSecond,
     useTranslationAsMain,
 } from "@/stores/settingsStore";
-import { createSettingsController } from "@/hooks/useSettings";
-import { DEFAULT_FONT_SHAPE, DEFAULT_SHADOW } from "@/stores/settingsStore";
-import { SettingsPatch } from "@/types/globalTypes";
 import { setFontMode, clearSplitBackup } from "@/stores/fontModeStore";
+import { DEFAULT_LYRIC_LINES } from "@/utils/lyricLines";
+import TextColor from "./TextColor";
+import FontSize from "./FontSize";
+import FontShape from "./FontShape";
 import LyricLines from "./LyricLines";
 import LyricLinesPreview from "./LyricLinesPreview";
-import { DEFAULT_LYRIC_LINES, normalizeLyricLines } from "@/utils/lyricLines";
+import Motion from "./Motion";
+import Shadow from "../Shadow";
 
-// 原项目默认：颜色 #ffffff/#e0e0e0，字号 3em/2em，居中，翻译优先，副歌词开，阴影关
 const DEFAULT_TEXT_STYLE: SettingsPatch = {
-    textColor: { first: "#ffffff", second: "#e0e0e0" },
-    fontSize: { first: 3, second: 2 },
+    textColor: DEFAULT_TEXT_COLOR,
+    fontSize: DEFAULT_FONT_SIZE,
     font: { first: "", second: "" },
     fontShape: { first: DEFAULT_FONT_SHAPE, second: DEFAULT_FONT_SHAPE },
     alignment: "center",
@@ -30,128 +33,119 @@ const DEFAULT_TEXT_STYLE: SettingsPatch = {
     secondShow: true,
     lyricLines: DEFAULT_LYRIC_LINES,
     shadow: { first: DEFAULT_SHADOW, second: DEFAULT_SHADOW },
+    motion: DEFAULT_MOTION,
 };
 
 export default function TextStyle() {
     const settings = createSettingsController();
-    onMount(() => {
-        void settings.load();
-    });
+    onMount(() => void settings.load());
 
-    /**
-     * 行数 > 3 时右侧显示行数预览（顶部预览固定 3 行视口，看不出多行排布）；
-     * 1 / 3 行不需要预览，设置区占满整行。
-     */
-    const manyLines = () => normalizeLyricLines(lyricLines()) > 3;
+    const reset = async () => {
+        if (await settings.update(DEFAULT_TEXT_STYLE)) {
+            setFontMode("split");
+            clearSplitBackup();
+        }
+    };
 
     return (
-        <div class="flex flex-col gap-4">
-            <h1 class="text-xl font-medium">文字样式</h1>
-            <hr class="w-24 border-gray-400 dark:border-gray-600" />
-
+        <div class="flex flex-col gap-5">
+            <div class="flex items-center gap-4">
+                <h1 class="text-xl font-semibold">文字样式</h1>
+                <Show when={settings.saving()}>
+                    <p class="text-sm text-gray-500" role="status">
+                        正在保存…
+                    </p>
+                </Show>
+            </div>
             <Show when={settings.error()}>
-                <p class="text-sm text-red-500">
+                <p class="text-sm text-red-500" role="alert">
                     设置未保存（已保留原值）：{settings.error()}
                 </p>
             </Show>
-
-            <div class="flex flex-row items-center gap-3 flex-wrap">
-                <Button
-                    class="px-4 py-1"
-                    onClick={() => {
-                        setFontMode("split");
-                        clearSplitBackup();
-                        void settings.update(DEFAULT_TEXT_STYLE);
-                    }}
-                    disabled={settings.saving()}
-                >
-                    恢复默认样式
-                </Button>
-                <span class="text-xs text-gray-500">
-                    一键把颜色、字号、字体、行数、对齐、阴影等全部恢复为初始设置
-                </span>
-            </div>
-
-            <div class="flex flex-col gap-6 xl:flex-row xl:items-start">
-                {/* 左侧：文字样式设置（颜色 / 字号 / 字形 / 行数 / 对齐 / 阴影 / 开关） */}
-                <div class="flex flex-1 min-w-0 flex-col gap-4">
-                    <Show
-                        when={!settings.loading()}
-                        fallback={<p class="text-gray-500">正在读取设置…</p>}
-                    >
-                        <div class="flex flex-col items-start gap-6 md:gap-4">
-                            <TextColor
-                                update={settings.update}
-                                disabled={settings.saving()}
-                            />
-                            <FontSize
-                                update={settings.update}
-                                disabled={settings.saving()}
-                            />
-                            <FontShape
-                                update={settings.update}
-                                disabled={settings.saving()}
-                            />
-                            <LyricLines
-                                update={settings.update}
-                                disabled={settings.saving()}
-                            />
-                            <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-6">
-                                <h2 class="text-xl font-normal">对齐方式</h2>
-                                <ToggleNSwitch
-                                    options={alignmentOptions}
-                                    class="min-w-[15rem]"
-                                    disabled={settings.saving()}
-                                    selectedValue={alignment()}
-                                    onUpdateSelectedValue={(value) =>
-                                        void settings.update({
-                                            alignment: value as AlignType,
-                                        })
-                                    }
-                                />
-                            </div>
-                            <Shadow />
-                            <div class="flex flex-row items-center gap-3">
-                                <ToggleSwitch
-                                    disabled={settings.saving()}
-                                    modelValue={useTranslationAsMain()}
-                                    onUpdateModelValue={(value) =>
-                                        void settings.update({
-                                            translationMain: value,
-                                        })
-                                    }
-                                />
-                                <h2 class="text-xl font-normal">
-                                    以翻译歌词为主
-                                </h2>
-                            </div>
-                            <div class="flex flex-row items-center gap-3">
-                                <ToggleSwitch
-                                    disabled={settings.saving()}
-                                    modelValue={showSecond()}
-                                    onUpdateModelValue={(value) =>
-                                        void settings.update({
-                                            secondShow: value,
-                                        })
-                                    }
-                                />
-                                <h2 class="text-xl font-normal">显示副歌词</h2>
-                            </div>
-                        </div>
-                    </Show>
-
-                    <Show when={settings.saving()}>
-                        <p class="text-sm text-gray-500">正在保存…</p>
-                    </Show>
-                </div>
-
-                {/* 右侧：行数 > 3 时显示行数预览 */}
-                <Show when={manyLines()}>
-                    <div class="flex flex-1 min-w-0 flex-col gap-6">
-                        <LyricLinesPreview />
+            <Show
+                when={!settings.loading()}
+                fallback={<p class="text-gray-500">正在读取设置…</p>}
+            >
+                <div class="grid gap-5 lg:grid-cols-2 lg:gap-7 items-start">
+                    <div class="min-w-0 grid gap-6 lg:p-5 lg:rounded-2xl lg:border lg:border-[var(--edge)]">
+                        <Motion
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                        <Show when={lyricLines() > 3}>
+                            <LyricLinesPreview />
+                        </Show>
                     </div>
-                </Show>
-            </div>
+                    <div class="min-w-0 flex flex-col gap-4 border-[var(--edge)] max-lg:border-t max-lg:pt-5 lg:border lg:rounded-2xl lg:p-5">
+                        <TextColor
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                        <FontSize
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                        <LyricLines
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                        <div class="grid gap-2">
+                            <h2 class="font-medium">对齐方式</h2>
+                            <ToggleNSwitch
+                                label="对齐方式"
+                                options={alignmentOptions}
+                                disabled={settings.saving()}
+                                selectedValue={alignment()}
+                                onUpdateSelectedValue={(alignment) =>
+                                    void settings.update({ alignment })
+                                }
+                            />
+                        </div>
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="font-medium">以翻译歌词为主</h2>
+                            <ToggleSwitch
+                                label="以翻译歌词为主"
+                                disabled={settings.saving()}
+                                modelValue={useTranslationAsMain()}
+                                onUpdateModelValue={(translationMain) =>
+                                    void settings.update({ translationMain })
+                                }
+                            />
+                        </div>
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="font-medium">显示副歌词</h2>
+                            <ToggleSwitch
+                                label="显示副歌词"
+                                disabled={settings.saving()}
+                                modelValue={showSecond()}
+                                onUpdateModelValue={(secondShow) =>
+                                    void settings.update({ secondShow })
+                                }
+                            />
+                        </div>
+                        <FontShape
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                        <Shadow
+                            update={settings.update}
+                            disabled={settings.saving()}
+                        />
+                    </div>
+                </div>
+                <div class="flex flex-row items-center gap-3 flex-wrap border-t border-[var(--edge)] pt-5">
+                    <Button
+                        class="px-4 py-1"
+                        onClick={reset}
+                        disabled={settings.saving()}
+                    >
+                        恢复默认样式
+                    </Button>
+                    <span class="text-xs text-gray-500">
+                        一键把颜色、字号、字体、行数、对齐、阴影等全部恢复为初始设置
+                    </span>
+                </div>
+            </Show>
         </div>
     );
 }

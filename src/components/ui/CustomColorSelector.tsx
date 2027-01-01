@@ -65,7 +65,7 @@ const CustomColorSelector: Component<CustomColorSelectorProps> = (props) => {
                 type="text"
                 readonly
                 aria-label="选择颜色和不透明度"
-                class="lyrics-color-input absolute -inset-2 opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+                class="lyrics-color-input absolute top-1/2 left-1/2 -translate-1/2 size-11 opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
                 value={shown()}
                 disabled={props.disabled}
                 onInput={(e) => setPreview(e.currentTarget.value)}

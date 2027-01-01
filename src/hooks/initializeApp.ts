@@ -1,4 +1,5 @@
 import {
+    applyMotion,
     DEFAULT_SHADOW,
     DEFAULT_FONT_SHAPE,
     setAlignment,
@@ -79,6 +80,10 @@ const handleSettingBroadcast = (data: WebsocketSetting) => {
         case "setLyricLines": {
             // 与 HTTP 快照同一条归一化路径：缺失 / 偶数 / 越界都收敛成合法奇数
             setLyricLines(normalizeLyricLines(data.value));
+            break;
+        }
+        case "setMotion": {
+            applyMotion(data.value);
             break;
         }
         case "setShadow": {

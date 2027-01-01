@@ -91,7 +91,7 @@ export default function FontUpload() {
                     </h4>
                     <For each={fonts()}>
                         {(entry) => (
-                            <div class="flex flex-row flex-wrap items-center gap-3 p-2 rounded bg-gray-50 dark:bg-gray-800">
+                            <div class="flex flex-col gap-1 md:flex-row md:flex-wrap md:items-center md:gap-3 p-2 rounded bg-gray-50 dark:bg-gray-800 wrap-anywhere">
                                 <span class="text-sm font-medium">
                                     {entry.name}
                                 </span>

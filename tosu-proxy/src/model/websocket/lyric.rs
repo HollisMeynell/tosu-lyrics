@@ -17,6 +17,12 @@ pub struct LyricPayload {
     pub lyric: Option<Arc<[LyricLinePayload]>>,
     pub current: i32,
     pub next_time: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i32>,
+    #[serde(default)]
+    pub elapsed_time: i32,
+    #[serde(default)]
+    pub paused: bool,
     pub sequence: SequenceType,
 }
 
@@ -26,6 +32,9 @@ impl Default for LyricPayload {
             lyric: None,
             current: 0,
             next_time: -1,
+            duration_ms: None,
+            elapsed_time: 0,
+            paused: false,
             sequence: SequenceType::Up,
         }
     }

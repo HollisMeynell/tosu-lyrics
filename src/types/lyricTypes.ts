@@ -9,6 +9,19 @@ export type LyricLine = {
     origin?: string;
 };
 
+export type LineTiming = {
+    duration: number;
+    elapsed: number;
+    receivedAt: number;
+    paused: boolean;
+};
+
+export type LyricFrame = {
+    lines: LyricLine[];
+    index: number;
+    timing: LineTiming | null;
+};
+
 export type MusicInfo = {
     title: string;
     artist: string;

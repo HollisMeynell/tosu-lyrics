@@ -76,6 +76,8 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 
 ## 服务与配置边界
 
+- `LyricSettings.motion` 使用独立的部分更新和参数校验, 缺失时按默认值读取. `setMotion` 广播和新连接快照使用同一完整对象, 见[动画字段](api.md#歌词动画设置).
+- 歌词帧通过 `display_payload` 统一计算行时长和已播放时长. tosu 持续发送相同位置且时钟落后至少 200 ms 时推断暂停. 恢复或与上次同步累计偏差达到 200 ms 时可在同行补发校时帧, 不重复发送歌词列表.
 - 路由负责入参、状态码与响应，业务决策放在 `service/`，数据库访问沿用 `entity/`；歌词平台适配放在 `lyric/source/`，避免跨层复制业务规则。
 - HTTP 管理错误沿用统一响应与语义化状态码；管理 mutation 落库成功后才广播并返回最终状态。内部错误不要伪装成成功。
 - WS `/ws` 为展示推送；新增管理功能继续走 `/api/*`。调整展示事件需同步前端类型和消费逻辑，并保持新连接获得完整快照。

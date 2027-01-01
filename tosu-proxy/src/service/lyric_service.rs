@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{debug, error};
@@ -149,6 +150,8 @@ pub struct LyricService {
     now_save_cache: Option<OsuSongInfo>,
     offset: i32,
     now_time: i32,
+    clock_anchor: (i32, Instant),
+    paused: bool,
     current_lyric_start_time: i32,
     current_lyric_end_time: i32,
     music_cache: HashMap<&'static str, Vec<SongInfo>>,
@@ -178,6 +181,8 @@ impl LyricService {
             now_save_cache: None,
             offset: 0,
             now_time: 0,
+            clock_anchor: (0, Instant::now()),
+            paused: false,
             current_lyric_start_time: -1,
             current_lyric_end_time: -1,
             music_cache: cache,
@@ -450,7 +455,7 @@ impl LyricService {
                 Ok(lyric) => {
                     self.now_lyric = Some(Arc::new(lyric));
                     debug!("通过缓存加载 {title}");
-                    self.push_now(self.now_time).await;
+                    self.push_now().await;
                     return Ok(None);
                 }
                 Err(err) => {
@@ -539,7 +544,7 @@ impl LyricService {
                 error!("存储缓存异常: {err}");
             }
             self.now_lyric = Some(Arc::new(lyric));
-            self.push_now(self.now_time).await;
+            self.push_now().await;
         } else {
             self.now_lyric = None;
         }
@@ -560,8 +565,7 @@ impl LyricService {
         }
 
         self.now_lyric = Some(Arc::new(lyric));
-        let now = self.now_time;
-        self.push_now(now).await;
+        self.push_now().await;
         Ok(())
     }
 
@@ -615,7 +619,7 @@ impl LyricService {
             }
         }
 
-        self.push_now(self.now_time).await;
+        self.push_now().await;
         Ok(true)
     }
 
@@ -626,6 +630,7 @@ impl LyricService {
         self.current_lyric_end_time = -1;
         self.is_song_changed = true;
         self.now_time = 0;
+        self.paused = false;
     }
 
     pub fn current_frame(&self) -> Option<FrameTime> {
@@ -724,87 +729,80 @@ impl LyricService {
         self.current_lyric_start_time = frame.window_start;
         self.current_lyric_end_time = frame.window_end;
         self.is_song_changed = false;
+        self.clock_anchor = (self.now_time, Instant::now());
     }
 
-    async fn push_now(&mut self, now_ms: i32) {
-        let Some(lyric) = self.now_lyric.as_ref() else {
-            return;
+    fn display_payload(&self, frame: FrameTime, full: bool) -> LyricPayload {
+        let lyric = if full {
+            self.get_now_all_lyrics()
+                .map(|lines| lines.iter().map(LyricLinePayload::from).collect())
+        } else {
+            None
         };
-        let lyrics: Vec<LyricLinePayload> = lyric
-            .get_lyrics()
-            .iter()
-            .map(|line| LyricLinePayload {
-                origin: line.origin.clone(),
-                translation: line.translation.clone(),
-            })
-            .collect();
-        if lyrics.is_empty() {
-            return;
-        }
-
-        let t = now_ms.max(0).saturating_add(self.offset);
-        let frame = Self::frame_at(lyric, t);
-        self.apply_frame(&frame);
-
-        let ws_lyric = LyricPayload {
-            lyric: Some(Arc::from(lyrics)),
+        let duration_ms = if !frame.in_line {
+            None
+        } else if frame.next_time >= 0 {
+            Some(frame.window_end.saturating_sub(frame.window_start))
+        } else {
+            self.now_save_cache
+                .as_ref()
+                .filter(|song| song.length > 0)
+                .map(|song| {
+                    song.length
+                        .saturating_add(self.offset)
+                        .saturating_sub(frame.window_start)
+                })
+                .filter(|&duration| duration > 0)
+        };
+        LyricPayload {
+            lyric,
             current: frame.current,
             next_time: frame.next_time,
+            duration_ms,
+            elapsed_time: if frame.in_line {
+                self.now_time
+                    .saturating_add(self.offset)
+                    .saturating_sub(frame.window_start)
+                    .max(0)
+            } else {
+                -1
+            },
+            paused: self.paused,
             sequence: SequenceType::Up,
-        };
+        }
+    }
 
-        let message: WebSocketMessage = ws_lyric.into();
+    async fn push_now(&mut self) {
+        let Some(frame) = self.current_frame() else {
+            return;
+        };
+        self.apply_frame(&frame);
+        let message: WebSocketMessage = self.display_payload(frame, true).into();
         ALL_SESSIONS.send_to_all_client(message.into()).await;
     }
 
     pub fn get_snapshot(&self) -> Option<WebSocketMessage> {
-        let lyric = self.now_lyric.as_ref()?;
-        if lyric.get_lyrics().is_empty() {
-            return None;
-        }
-        let t = self.now_time.saturating_add(self.offset);
-        let frame = Self::frame_at(lyric, t);
-        let lyrics: Vec<LyricLinePayload> = lyric
-            .get_lyrics()
-            .iter()
-            .map(|line| LyricLinePayload {
-                origin: line.origin.clone(),
-                translation: line.translation.clone(),
-            })
-            .collect();
-        let snapshot = LyricPayload {
-            lyric: Some(Arc::from(lyrics)),
-            current: frame.current,
-            next_time: frame.next_time,
-            sequence: SequenceType::Up,
-        };
-        Some(snapshot.into())
+        Some(self.display_payload(self.current_frame()?, true).into())
     }
 
     pub async fn time_next(&mut self, t: i32) -> Result<()> {
+        let previous_time = self.now_time;
         self.now_time = t.max(0);
 
         let Some(lyric) = self.now_lyric.as_ref() else {
             return Ok(());
         };
 
+        // tosu 只提供播放位置. 同行内仅在暂停, 恢复或累计偏差明显时校时.
+        let (position, instant) = self.clock_anchor;
+        let drift = i64::from(self.now_time - position) - instant.elapsed().as_millis() as i64;
+        let paused = self.now_time == previous_time && (self.paused || drift <= -200);
+        let resync = paused != self.paused || (!paused && drift.abs() >= 200);
+        self.paused = paused;
         let t = self.now_time.saturating_add(self.offset);
 
-        if t >= self.current_lyric_start_time && t < self.current_lyric_end_time {
+        if !resync && t >= self.current_lyric_start_time && t < self.current_lyric_end_time {
             return Ok(());
-        }
-
-        let mut ws_lyric = LyricPayload::default();
-        if self.is_song_changed {
-            let lyrics: Vec<LyricLinePayload> = lyric
-                .get_lyrics()
-                .iter()
-                .map(|lyric| LyricLinePayload {
-                    origin: lyric.origin.clone(),
-                    translation: lyric.translation.clone(),
-                })
-                .collect();
-            ws_lyric.lyric = Some(Arc::from(lyrics))
         }
 
         let frame = Self::frame_at(lyric, t);
@@ -814,20 +812,19 @@ impl LyricService {
         } else {
             usize::MAX
         };
-        let should_push = prev_index != target_index || ws_lyric.lyric.is_some();
+        let full = self.is_song_changed;
         self.apply_frame(&frame);
 
-        if !should_push {
+        if !resync && !full && prev_index == target_index {
             return Ok(());
         }
 
+        let mut ws_lyric = self.display_payload(frame, full);
         ws_lyric.sequence = if prev_index < target_index {
             SequenceType::Down
         } else {
             SequenceType::Up
         };
-        ws_lyric.current = frame.current;
-        ws_lyric.next_time = frame.next_time;
 
         let message: WebSocketMessage = ws_lyric.into();
         ALL_SESSIONS.send_to_all_client(message.into()).await;
@@ -910,7 +907,7 @@ impl LyricService {
                 .ok();
         }
         self.now_lyric = Some(Arc::new(lyric));
-        self.push_now(self.now_time).await;
+        self.push_now().await;
         Ok(())
     }
 
@@ -927,7 +924,7 @@ impl LyricService {
             .ok();
 
         self.now_lyric = Some(Arc::new(lyric));
-        self.push_now(self.now_time).await;
+        self.push_now().await;
         Ok(())
     }
 
@@ -967,8 +964,7 @@ impl LyricService {
             }
         }
 
-        let now = self.now_time;
-        self.push_now(now).await;
+        self.push_now().await;
     }
 
     pub fn get_offset(&self) -> i32 {
@@ -1161,8 +1157,7 @@ impl LyricService {
                 .ok();
         }
         self.now_lyric = Some(Arc::new(lyric));
-        let now = self.now_time;
-        self.push_now(now).await;
+        self.push_now().await;
         Ok(())
     }
 

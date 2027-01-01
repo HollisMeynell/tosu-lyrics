@@ -81,16 +81,16 @@ const BlackListLyrics: Component = () => {
             </div>
             <hr class="w-72 border-gray-400 dark:border-gray-600" />
 
-            <div class="flex flex-row gap-4 items-center flex-wrap">
+            <div class="flex flex-row gap-4 items-center flex-wrap max-md:gap-2">
                 <Button
-                    class="w-48"
+                    class="w-full md:w-48"
                     onClick={addTitleToBlackList}
                     disabled={controller.saving() || statusLoading()}
                 >
                     添加到黑名单
                 </Button>
                 <button
-                    class="text-sm inline leading-10"
+                    class="text-sm inline max-md:min-h-11 max-md:w-full max-md:text-left max-md:leading-6 max-md:wrap-anywhere md:leading-10"
                     onClick={refresh}
                     disabled={statusLoading()}
                 >
@@ -118,6 +118,7 @@ const BlackListLyrics: Component = () => {
             <div class="flex flex-row flex-wrap items-center gap-3 text-sm">
                 <span>拉黑范围：</span>
                 <Select
+                    label="拉黑范围"
                     class="min-w-0 w-44 py-1"
                     clearable={false}
                     value={scope()}

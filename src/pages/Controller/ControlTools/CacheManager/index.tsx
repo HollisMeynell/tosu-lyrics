@@ -24,45 +24,42 @@ const TTL_OPTIONS = [
 
 const hoursFromMs = (ms: number) => (ms <= 0 ? 0 : Math.round(ms / 3_600_000));
 
-function CacheItem({
-    item,
-    onRemove,
-    onRemoveTitle,
-    busy,
-}: {
+function CacheItem(props: {
     item: CacheEntry;
     onRemove: (bid: number) => void;
     onRemoveTitle: (title: string) => void;
     busy: boolean;
 }) {
     return (
-        <div class="p-2 bg-fuchsia-100 dark:bg-[#364153] dark:hover:bg-gray-600 transition-colors duration-200 ease-in-out rounded-lg flex flex-row flex-wrap items-center justify-between gap-4 overflow-hidden">
+        <div class="p-3 border border-[var(--edge)] rounded-xl flex flex-row flex-wrap items-center justify-between gap-4 overflow-hidden">
             <div class="flex flex-row flex-wrap items-center gap-2 min-w-0">
-                <span class="inline-flex items-center gap-x-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-500/30 dark:text-white shrink-0">
-                    {ms2str(item.audioLength)}
+                <span class="inline-flex items-center gap-x-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-[var(--tint)] text-[var(--accent)] shrink-0">
+                    {ms2str(props.item.audioLength)}
                 </span>
-                <Show when={item.expired}>
+                <Show when={props.item.expired}>
                     <span class="px-2 py-0.5 text-xs rounded bg-yellow-200 text-yellow-900 dark:bg-yellow-600/40 dark:text-yellow-100 shrink-0">
                         已过期
                     </span>
                 </Show>
-                <span class="max-w-130 truncate">{item.title}</span>
+                <span class="max-md:w-full max-md:wrap-anywhere md:max-w-130 md:truncate">
+                    {props.item.title}
+                </span>
                 <span class="text-xs text-gray-500">
-                    更新于 {new Date(item.updatedAt).toLocaleDateString()}
+                    更新于 {new Date(props.item.updatedAt).toLocaleDateString()}
                 </span>
             </div>
-            <div class="flex flex-row gap-3 items-center shrink-0">
+            <div class="flex flex-row gap-3 items-center shrink-0 max-md:w-full max-md:gap-2 max-md:[&>button]:flex-1">
                 <Button
                     class="w-fit"
-                    onClick={() => onRemove(item.bid)}
-                    disabled={busy}
+                    onClick={() => props.onRemove(props.item.bid)}
+                    disabled={props.busy}
                 >
                     删除此歌
                 </Button>
                 <Button
                     class="w-fit"
-                    onClick={() => onRemoveTitle(item.title)}
-                    disabled={busy}
+                    onClick={() => props.onRemoveTitle(props.item.title)}
+                    disabled={props.busy}
                 >
                     删除全部同名
                 </Button>
@@ -172,10 +169,11 @@ export default function CacheManager() {
             </div>
             <hr class="w-30 border-gray-400 dark:border-gray-600" />
 
-            <div class="flex flex-row items-center gap-3 flex-wrap">
+            <div class="flex flex-row items-center gap-3 flex-wrap max-md:flex-col max-md:items-stretch max-md:gap-2">
                 <h3 class="text-xl font-normal">缓存过期时间</h3>
                 <Select
-                    class="min-w-[10rem]"
+                    label="缓存过期时间"
+                    class="min-w-[10rem] max-md:w-full"
                     clearable={false}
                     options={ttlOptions()}
                     value={ttlHours() == null ? "" : String(ttlHours())}
@@ -187,10 +185,10 @@ export default function CacheManager() {
                 </span>
             </div>
 
-            <div class="flex flex-row items-center gap-3 flex-wrap">
+            <div class="grid grid-cols-2 items-center gap-2 md:flex md:gap-3 md:flex-wrap max-md:[&>button]:w-full">
                 <input
                     type="text"
-                    class="px-3 py-1 min-h-11 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
+                    class="max-md:col-span-2 min-w-0 px-3 py-1 min-h-11 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
                     placeholder="按标题筛选"
                     value={query()}
                     onInput={(e) => setQuery(e.currentTarget.value)}
@@ -226,7 +224,7 @@ export default function CacheManager() {
                 >
                     清空全部
                 </Button>
-                <span class="text-sm text-gray-500">
+                <span class="max-md:col-span-2 text-sm text-gray-500">
                     共 {total()} 条 / 第 {page()} 页 / 共 {pages()} 页
                 </span>
             </div>

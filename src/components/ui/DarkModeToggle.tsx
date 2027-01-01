@@ -4,15 +4,18 @@ import { Match, Switch } from "solid-js";
 export default function DarkModeToggle() {
     return (
         <button
-            class="fixed top-4 right-4 w-8 h-8 border-2 border-[#f0f0f0] dark:border-[#313131] hover:border-[#b3b3b3] dark:hover:border-[#b3b3b3] rounded-md cursor-pointer select-none flex items-center justify-center before:absolute before:-inset-2 before:content-['']"
+            type="button"
+            aria-label={darkMode() ? "切换到浅色模式" : "切换到深色模式"}
+            title={darkMode() ? "切换到浅色模式" : "切换到深色模式"}
+            class="size-11 shrink-0 rounded-xl cursor-pointer select-none flex items-center justify-center hover:bg-gray-100 dark:hover:bg-white/10"
             onClick={toggleDarkMode}
         >
             <svg
                 xmlns="http://www.w3.org/2000/svg"
-                class="w-6 h-6"
+                class="size-5"
                 fill="none"
                 viewBox="0 0 24 24"
-                stroke="#6a7282"
+                stroke="currentColor"
                 stroke-width={2}
             >
                 <Switch>

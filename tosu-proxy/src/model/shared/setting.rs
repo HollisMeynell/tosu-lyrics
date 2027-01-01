@@ -104,6 +104,95 @@ impl Default for FontShapeSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct MotionSettings {
+    pub transition: String,
+    pub easing: String,
+    pub duration_ms: u16,
+    pub character: String,
+    pub stagger_ms: u16,
+    pub progress: bool,
+    pub progress_color: String,
+}
+
+impl Default for MotionSettings {
+    fn default() -> Self {
+        Self {
+            transition: "scroll".into(),
+            easing: "smooth".into(),
+            duration_ms: 300,
+            character: "none".into(),
+            stagger_ms: 0,
+            progress: false,
+            progress_color: "#ff8cc6".into(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MotionPatch {
+    pub transition: Option<String>,
+    pub easing: Option<String>,
+    pub duration_ms: Option<u16>,
+    pub character: Option<String>,
+    pub stagger_ms: Option<u16>,
+    pub progress: Option<bool>,
+    pub progress_color: Option<String>,
+}
+
+impl MotionSettings {
+    fn apply(&mut self, patch: MotionPatch) {
+        if let Some(value) = patch.transition {
+            self.transition = value;
+        }
+        if let Some(value) = patch.easing {
+            self.easing = value;
+        }
+        if let Some(value) = patch.duration_ms {
+            self.duration_ms = value;
+        }
+        if let Some(value) = patch.character {
+            self.character = value;
+        }
+        if let Some(value) = patch.stagger_ms {
+            self.stagger_ms = value;
+        }
+        if let Some(value) = patch.progress {
+            self.progress = value;
+        }
+        if let Some(value) = patch.progress_color {
+            self.progress_color = value;
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !matches!(
+            self.transition.as_str(),
+            "scroll" | "slideLeft" | "slideRight" | "fade" | "none"
+        ) {
+            return Err(invalid("不支持的歌词切换方式"));
+        }
+        if !matches!(
+            self.easing.as_str(),
+            "smooth" | "easeOut" | "linear" | "spring"
+        ) {
+            return Err(invalid("不支持的动画曲线"));
+        }
+        if !matches!(
+            self.character.as_str(),
+            "none" | "typewriter" | "rise" | "pop"
+        ) {
+            return Err(invalid("不支持的逐字效果"));
+        }
+        if !(100..=1200).contains(&self.duration_ms) || self.stagger_ms > 200 {
+            return Err(invalid("切换时长须为 100~1200 ms, 逐字间隔须为 0~200 ms"));
+        }
+        validate_color(&self.progress_color)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LyricSettings {
     pub text_color: Pair<String>,
     pub font_size: Pair<f32>,
@@ -114,6 +203,7 @@ pub struct LyricSettings {
     pub second_show: bool,
     pub lyric_lines: i32,
     pub shadow: Pair<ShadowSettings>,
+    pub motion: MotionSettings,
 }
 
 impl Default for LyricSettings {
@@ -128,6 +218,7 @@ impl Default for LyricSettings {
             second_show: true,
             lyric_lines: DEFAULT_LYRIC_LINES,
             shadow: Pair::same(ShadowSettings::default()),
+            motion: MotionSettings::default(),
         }
     }
 }
@@ -144,6 +235,7 @@ pub struct LyricSettingsPatch {
     pub second_show: Option<bool>,
     pub lyric_lines: Option<i32>,
     pub shadow: Option<Pair<ShadowSettings>>,
+    pub motion: Option<MotionPatch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +249,7 @@ pub enum SettingKey {
     SecondShow,
     LyricLines,
     Shadow,
+    Motion,
 }
 
 impl SettingKey {
@@ -171,11 +264,12 @@ impl SettingKey {
             SettingKey::SecondShow => "setSecondShow",
             SettingKey::LyricLines => "setLyricLines",
             SettingKey::Shadow => "setShadow",
+            SettingKey::Motion => "setMotion",
         }
     }
 }
 
-pub const ALL_SETTING_KEYS: [SettingKey; 9] = [
+pub const ALL_SETTING_KEYS: [SettingKey; 10] = [
     SettingKey::TextColor,
     SettingKey::FontSize,
     SettingKey::Font,
@@ -185,6 +279,7 @@ pub const ALL_SETTING_KEYS: [SettingKey; 9] = [
     SettingKey::SecondShow,
     SettingKey::LyricLines,
     SettingKey::Shadow,
+    SettingKey::Motion,
 ];
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -278,6 +373,9 @@ impl LyricSettings {
         match crate::util::to_json::<Self>(&raw) {
             Ok(mut settings) => {
                 settings.lyric_lines = normalize_lyric_lines(settings.lyric_lines);
+                if settings.motion.validate().is_err() {
+                    settings.motion = MotionSettings::default();
+                }
                 settings
             }
             Err(err) => {
@@ -304,6 +402,7 @@ impl LyricSettings {
         validate_shadow(&self.shadow.first)?;
         validate_shadow(&self.shadow.second)?;
         validate_lyric_lines(self.lyric_lines)?;
+        self.motion.validate()?;
         if !ALIGNMENTS.contains(&self.alignment.as_str()) {
             return Err(invalid(format!(
                 "对齐方式必须是 {ALIGNMENTS:?} 之一: {}",
@@ -342,6 +441,9 @@ impl LyricSettings {
         if let Some(value) = patch.shadow {
             next.shadow = value;
         }
+        if let Some(value) = patch.motion {
+            next.motion.apply(value);
+        }
         next.validate()?;
         Ok(next)
     }
@@ -375,6 +477,9 @@ impl LyricSettings {
         if self.shadow != before.shadow {
             changed.push(SettingKey::Shadow);
         }
+        if self.motion != before.motion {
+            changed.push(SettingKey::Motion);
+        }
         changed
     }
 
@@ -389,6 +494,7 @@ impl LyricSettings {
             SettingKey::SecondShow => serde_json::json!(self.second_show),
             SettingKey::LyricLines => serde_json::json!(self.lyric_lines),
             SettingKey::Shadow => serde_json::json!(self.shadow),
+            SettingKey::Motion => serde_json::json!(self.motion),
         }
     }
 }

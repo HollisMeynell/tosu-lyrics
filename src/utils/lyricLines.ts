@@ -59,16 +59,18 @@ export const normalizeLyricLines = (value: unknown): number => {
 export const visibleSideCount = (lines: number): number =>
     (normalizeLyricLines(lines) - 1) / 2;
 
-/**
- * 当前歌词中心在列表中的纵向位置（px）。
- *
- * 行高按到当前行的距离分段（见 lineRowHeight），所以要分段累加：
- * 距离 1 的那行完整高度，其余在当前行之前的行都是压缩高度。
- */
-export const cursorCenterY = (cursor: number): number =>
-    Math.max(0, cursor - 1) * LYRIC_LINE_HEIGHT_OUTER +
-    (cursor >= 1 ? LYRIC_LINE_HEIGHT : 0) +
-    LYRIC_LINE_HEIGHT / 2;
+// 外侧行中心的间距由相邻两行的半高相加得到.
+export const lineOffset = (delta: number): number => {
+    const distance = Math.abs(delta);
+    if (distance <= 1) return delta * LYRIC_LINE_HEIGHT;
+    return (
+        Math.sign(delta) *
+        (1.5 * LYRIC_LINE_HEIGHT + (distance - 1.5) * LYRIC_LINE_HEIGHT_OUTER)
+    );
+};
+
+export const lyricHeightScale = (main: number, second: number) =>
+    Math.max(1, (1.1 * (main + second) + (second ? 0.5 : 0)) / 6);
 
 /**
  * 歌词窗口总高度（px）：中间 3 行完整高度 + 其余行压缩高度。
@@ -81,15 +83,6 @@ export const lyricBoxHeight = (lines: number): number => {
         ? LYRIC_LINE_HEIGHT
         : 3 * LYRIC_LINE_HEIGHT + (n - 3) * LYRIC_LINE_HEIGHT_OUTER;
 };
-
-/**
- * 列表需要的纵向位移（px）：让当前歌词落在窗口正中间。
- *
- * 窗口高度按压缩后的行高计算，位移 = 窗口中心 - 当前歌词中心；
- * 3 行时可见行的位置与原来的 `-(cursor - 1) * 100` 逐像素一致。
- */
-export const windowTranslateY = (cursor: number, lines: number): number =>
-    lyricBoxHeight(lines) / 2 - cursorCenterY(cursor);
 
 /** 行距离：0 表示当前歌词，1 表示上下相邻，以此类推 */
 export const lineDistance = (index: number, cursor: number): number =>

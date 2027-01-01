@@ -75,6 +75,7 @@ export default function QrCode() {
             <div class="flex flex-col gap-2">
                 <p class="text-sm text-gray-500">访问地址</p>
                 <Select
+                    label="访问地址"
                     class="w-full max-w-96"
                     value={c.selected()}
                     clearable={false}
@@ -90,13 +91,13 @@ export default function QrCode() {
             </div>
 
             <Show when={qrDataUrl()}>
-                <div class="flex flex-col gap-3 items-start">
+                <div class="flex flex-col gap-3 md:items-start">
                     <img
                         src={qrDataUrl()}
                         alt="连接二维码"
-                        class="w-72 h-72 rounded-lg bg-white p-2"
+                        class="w-full max-w-72 aspect-square max-md:self-center rounded-lg bg-white p-2"
                     />
-                    <div class="flex flex-row items-center flex-wrap gap-3">
+                    <div class="flex flex-col md:flex-row md:items-center md:flex-wrap gap-3">
                         <p class="text-sm break-all text-gray-500">{url()}</p>
                         <Button class="px-4 py-1" onClick={copy}>
                             <Copy

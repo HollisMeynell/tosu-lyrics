@@ -16,7 +16,7 @@ const CustomTd = (props: { label?: string; children: JSX.Element }) => {
                     {props.label}
                 </span>
             </Show>
-            <span class="max-md:grow max-md:min-w-0 max-md:break-all">
+            <span class="max-md:grow max-md:min-w-0 max-md:wrap-anywhere">
                 {props.children}
             </span>
         </td>
@@ -159,7 +159,7 @@ const BlacklistComponent: Component<{
                     </div>
                 </div>
                 <Button
-                    class="w-full mt-2 bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50"
+                    class="w-full mt-2"
                     onClick={handleAdd}
                     disabled={c.saving()}
                 >
@@ -192,7 +192,7 @@ const BlacklistComponent: Component<{
         return (
             <tr
                 class="border-b border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors
-                max-md:flex max-md:flex-col max-md:gap-1 max-md:py-3"
+                max-md:flex max-md:flex-col max-md:gap-1 max-md:p-3"
             >
                 <CustomTd label="内容">{rule.value}</CustomTd>
                 <td
@@ -206,7 +206,7 @@ const BlacklistComponent: Component<{
                         type="text"
                         value={editingTitle()}
                         onInput={(e) => setEditingTitle(e.currentTarget.value)}
-                        class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
+                        class="w-full min-w-0 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
                     />
                 </td>
                 <td
@@ -220,7 +220,7 @@ const BlacklistComponent: Component<{
                         type="text"
                         value={editingReason()}
                         onInput={(e) => setEditingReason(e.currentTarget.value)}
-                        class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
+                        class="w-full min-w-0 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
                     />
                 </td>
                 <CustomTd label="范围">{scopeLabel(rule.scope)}</CustomTd>
@@ -230,14 +230,14 @@ const BlacklistComponent: Component<{
                         <button
                             onClick={handleSaveEdit}
                             disabled={c.saving()}
-                            class="px-3 py-2 min-h-11 select-none border border-green-500 text-white rounded-md hover:bg-green-600/50 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                            class="px-3 py-2 min-h-11 select-none border border-green-500 rounded-xl hover:bg-green-500/10 transition-colors"
                         >
                             <Save class="mr-2 w-4 h-4 inline cursor-pointer select-none active:scale-90" />
                             保存
                         </button>
                         <button
                             onClick={() => setEditingId(null)}
-                            class="px-3 py-2 min-h-11 select-none border border-gray-500 text-white rounded-md hover:bg-gray-600/50 transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500/50"
+                            class="px-3 py-2 min-h-11 select-none border border-[var(--edge)] rounded-xl hover:bg-[var(--control)] transition-colors"
                         >
                             <Cancel class="mr-2 w-4 h-4 inline cursor-pointer select-none active:scale-90" />
                             取消
@@ -252,7 +252,7 @@ const BlacklistComponent: Component<{
         return (
             <tr
                 class="border-b border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors
-                max-md:flex max-md:flex-col max-md:gap-1 max-md:py-3"
+                max-md:flex max-md:flex-col max-md:gap-1 max-md:p-3"
             >
                 <CustomTd label="内容">{rule.value}</CustomTd>
                 <CustomTd label="名称">{rule.title}</CustomTd>
@@ -263,7 +263,7 @@ const BlacklistComponent: Component<{
                     <div class="flex flex-wrap gap-2">
                         <button
                             onClick={() => startEdit(rule)}
-                            class="px-3 py-2 min-h-11 select-none border border-blue-500 text-white rounded-md hover:bg-blue-600/50 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                            class="px-3 py-2 min-h-11 select-none border border-[var(--edge)] rounded-xl hover:bg-[var(--control)] transition-colors"
                         >
                             <Edit class="mr-2 w-4 h-4 inline cursor-pointer select-none active:scale-90" />
                             编辑
@@ -271,7 +271,7 @@ const BlacklistComponent: Component<{
                         <button
                             onClick={() => handleRemove(rule)}
                             disabled={c.saving()}
-                            class="px-3 py-2 min-h-11 select-none border border-red-500 text-white rounded-md hover:bg-red-600/50 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500/50"
+                            class="px-3 py-2 min-h-11 select-none border border-red-500 rounded-xl hover:bg-red-500/10 transition-colors"
                         >
                             <Delete class="mr-2 w-4 h-4 inline cursor-pointer select-none active:scale-90 mb-0.5" />
                             删除
@@ -283,10 +283,10 @@ const BlacklistComponent: Component<{
     };
 
     return (
-        <div class="flex flex-col lg:flex-row gap-4 p-4 md:p-6 md:gap-6 bg-white dark:bg-gray-900 rounded-lg shadow-md">
+        <div class="flex flex-col lg:flex-row gap-4 md:p-6 md:gap-6 md:bg-white md:dark:bg-gray-900 md:rounded-lg md:shadow-md max-md:[&_input]:min-h-11 max-md:[&_input:focus]:ring-pink-500">
             {addItemForm()}
 
-            <div class="blacklist-items flex-1 flex flex-col gap-4">
+            <div class="blacklist-items flex-1 min-w-0 flex flex-col gap-4">
                 <div class="flex justify-between items-center mb-2">
                     <h3 class="text-xl font-semibold text-gray-800 dark:text-white">
                         黑名单列表
@@ -303,7 +303,7 @@ const BlacklistComponent: Component<{
                 </Show>
 
                 <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                    <table class="w-full border-collapse">
+                    <table class="w-full border-collapse max-md:block max-md:[&_td_button]:flex-1">
                         <thead class="bg-gray-100 dark:bg-gray-800 max-md:hidden">
                             <tr>
                                 <CustomTh>内容</CustomTh>
@@ -314,7 +314,7 @@ const BlacklistComponent: Component<{
                                 <CustomTh>操作</CustomTh>
                             </tr>
                         </thead>
-                        <tbody class="bg-white divide-y divide-gray-200 dark:bg-gray-900 dark:divide-gray-700">
+                        <tbody class="max-md:block bg-white divide-y divide-gray-200 dark:bg-gray-900 dark:divide-gray-700">
                             <For each={c.items()}>
                                 {(rule) => (
                                     <Show

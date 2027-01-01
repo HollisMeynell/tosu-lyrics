@@ -41,10 +41,12 @@ WS **不是**管理通道 —— 客户端通过 WS 发送的任何内容都不�
 | `/lyrics/controller/client`       | 在线展示端                                                              |
 | `/lyrics/controller/content`      | 歌词内容（当前歌词 / 预览 / 来源 / 偏移 / 清屏 / LRC 上传）             |
 | `/lyrics/controller/lyricSearch`  | 歌词搜索（关键词搜索 / 候选列表 / 应用来源）                            |
-| `/lyrics/controller/textstyle`    | 文字样式（颜色 / 字号 / 字形 / 行数 / 对齐 / 阴影 / 翻译优先 / 副歌词） |
+| `/lyrics/controller/textstyle`    | 文字样式 (切换 / 逐字 / 进度着色 / 颜色 / 字号 / 字形 / 行数 / 对齐 / 阴影 / 翻译优先 / 副歌词) |
 | `/lyrics/controller/fontSettings` | 字体设置（共用 / 分开字体、主副字体、字体库上传）                       |
 | `/lyrics/controller/blackList`    | 黑名单                                                                  |
 | `/lyrics/controller/cacheManager` | 歌词缓存                                                                |
 | `/lyrics/controller/qrcode`       | 连接二维码（IP 选择 + 扫码打开控制台）                                  |
 
 > 访问 `/` 会永久重定向到 `/lyrics`。
+
+控制台与展示页共用 `LyricsBox` 和 WS 播放帧. 控制台预览最多显示 3 行, 没有正在加载或显示的歌词时, 仅文字样式和字体设置面板使用可暂停的本地示例, 不写入播放状态或向展示端发送示例. 手机上常用面板位于底部, 管理面板和主题切换收在更多菜单里.

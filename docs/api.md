@@ -17,7 +17,7 @@
 | PUT            | `/api/lyrics/offset`               | 设置偏移（毫秒）                                                                                          |
 | POST           | `/api/lyrics/upload`               | 上传 LRC（multipart），绑定到发起时歌曲的 `sid`                                                           |
 | POST           | `/api/display/clear`               | 清空所有展示端（持续清屏，直到换歌 / 换源 / 上传）                                                        |
-| GET / PATCH    | `/api/settings`                    | 展示设置（颜色 / 字号 / 字体 / 字形 / 对齐 / 翻译优先 / 副歌词 / 阴影）                                  |
+| GET / PATCH    | `/api/settings`                    | 展示设置 (颜色 / 字号 / 字体 / 字形 / 对齐 / 翻译优先 / 副歌词 / 行数 / 阴影 / 动画) |
 | GET / POST     | `/api/blocks`                      | 黑名单列表 / 新增（幂等）                                                                                 |
 | PATCH / DELETE | `/api/blocks/{id}`                 | 修改备注与名称 / 删除单条                                                                                 |
 | DELETE         | `/api/blocks`                      | 清空（幂等）                                                                                              |
@@ -37,11 +37,27 @@
 | GET            | `/api/font/{name}`                 | 按名称下载字体                                                                                            |
 | GET            | `/api/server/addresses`            | 本机可访问地址列表（`host` / `port` / `addresses`，首位 `preferred` 为推荐局域网地址）                    |
 
+## 歌词动画设置
+
+`PATCH /api/settings` 支持局部更新 `motion` 内的字段, 如 `{"motion":{"transition":"fade","progress":true}}`. 未提供的字段保留原值. 响应为完整设置, 持久化成功后广播 `setMotion`, 值为完整 `motion` 对象. 新连接也会收到此快照.
+
+| 字段 | 可选值 | 默认值 |
+| --- | --- | --- |
+| `transition` | `scroll` 上滚, `slideLeft` 左滚, `slideRight` 右滚, `fade` 淡入淡出, `none` 无 | `scroll` |
+| `easing` | `smooth` 平滑, `easeOut` 缓出, `linear` 匀速, `spring` 回弹 | `smooth` |
+| `durationMs` | 切换时长, 100~1200 ms | `300` |
+| `character` | `none` 关闭, `typewriter` 打字, `rise` 浮现, `pop` 弹跳 | `none` |
+| `staggerMs` | 逐字间隔, 0~200 ms, 0 按行时长自动分配 | `0` |
+| `progress` | 是否给当前主歌词显示进度色 | `false` |
+| `progressColor` | `#rgb`, `#rgba`, `#rrggbb` 或 `#rrggbbaa` | `#ff8cc6` |
+
 ---
 
 # WebSocket
 
 | 路径            | 方向        | 说明                                                                                                                                               |
 | --------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/ws`           | 后端 → 前端 | 歌词推送、`setColor` / `setFont` / `setFontSize` / `setAlignment` / `setTranslationMain` / `setSecondShow` / `setShadow` / `setClear` / `setBlink` |
+| `/ws`           | 后端 → 前端 | 歌词推送, `setColor` / `setFont` / `setFontSize` / `setFontShape` / `setAlignment` / `setTranslationMain` / `setSecondShow` / `setLyricLines` / `setShadow` / `setMotion` / `setClear` / `setBlink` / `setLyricLoading` |
 | `/ws?id=<名字>` | —           | 展示端**自报稳定身份**，便于定向操作与识别（可选）                                                                                                 |
+
+`type: "lyric"` 的 `current` 为从 0 开始的行号. `nextTime` 为距离下一行的剩余毫秒数, 末行为 -1. `elapsedTime` 为本行已播放毫秒数, 首行前为 -1, 此时 `nextTime` 为距离首行的时间. `durationMs` 是本行总时长, 在首行前或末行音频长度未知时省略. `paused` 来自 tosu 播放位置停滞的推断. 行号不变时也可能收到校时帧, 未附 `lyric` 数组时继续使用原列表.

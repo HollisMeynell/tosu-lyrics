@@ -1,4 +1,4 @@
-import type { FontShape, Shadow } from "@/types/globalTypes";
+import type { FontShape, LyricMotion, Shadow } from "@/types/globalTypes";
 interface WebsocketMessage {
     type: string;
 }
@@ -25,22 +25,27 @@ type WebsocketLyric = WebsocketMessage & {
     lyric?: LyricLine[];
     current: number;
     nextTime: number;
+    durationMs?: number;
+    elapsedTime?: number;
+    paused?: boolean;
     sequence: "up" | "down";
 };
 
 type WebsocketSetting<
     K extends keyof WebsocketSettingTypeMap = keyof WebsocketSettingTypeMap,
-> = WebsocketMessage & {
-    type: "setting";
-    key: K;
-    value?: WebsocketSettingTypeMap[K];
-    echo?: string;
-};
+> = {
+    [Key in K]: WebsocketMessage & {
+        type: "setting";
+        key: Key;
+        value?: WebsocketSettingTypeMap[Key];
+        echo?: string;
+    };
+}[K];
 
 interface WebsocketSettingTypeMap {
     setClear: null;
     setFont: BaseLyricSetter;
-    setFontSize: BaseLyricSetter;
+    setFontSize: { first?: number; second?: number };
     setAlignment: BaseLyricSetter;
     setColor: BaseLyricSetter;
     setTranslationMain: boolean;
@@ -50,6 +55,7 @@ interface WebsocketSettingTypeMap {
     setBlink: null;
     setShadow: { first?: Shadow; second?: Shadow };
     setFontShape: { first?: FontShape; second?: FontShape };
+    setMotion: LyricMotion;
     /** 歌词加载中 / 加载结束: 展示端的 `.` 提示据此显示与清除 */
     setLyricLoading: boolean;
 }

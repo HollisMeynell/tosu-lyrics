@@ -49,12 +49,19 @@ export default function FontPicker(props: FontPickerProps) {
     };
 
     return (
-        <div ref={root} class={`relative select-none ${props.class ?? ""}`}>
+        <div
+            ref={root}
+            class={`relative min-w-0 max-w-full select-none ${props.class ?? ""}`}
+            onKeyDown={(e) => {
+                if (e.key === "Escape") setOpen(false);
+            }}
+        >
             <button
                 type="button"
+                aria-expanded={open()}
                 disabled={props.disabled}
                 onClick={() => setOpen((v) => !v)}
-                class="w-full min-w-48 p-2 pl-3 pr-8 border border-[#cbd5e1] rounded-lg shadow-xs bg-white text-left hover:border-[#94a3b8] focus:outline-hidden focus:ring-1 focus:ring-[#eb4898] transition-colors cursor-pointer dark:bg-[#020616] dark:border-[#475569] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                class="w-full min-h-11 min-w-0 p-2 pl-3 pr-8 border border-[var(--edge)] rounded-xl bg-[var(--control)] text-left hover:border-[#94a3b8] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
                 <span class="block truncate">{label()}</span>
                 <span class="absolute right-3 top-1/2 -translate-y-1/2 text-[#94a3b8] pointer-events-none">
@@ -63,11 +70,13 @@ export default function FontPicker(props: FontPickerProps) {
             </button>
 
             <Show when={open()}>
-                <div class="absolute z-50 mt-1 w-full max-h-64 overflow-y-auto rounded-lg border border-[#cbd5e1] bg-white shadow-lg dark:bg-[#020616] dark:border-[#475569]">
+                <div class="absolute z-50 mt-1 w-full max-h-[min(40dvh,16rem)] overflow-y-auto rounded-xl border border-[var(--edge)] bg-[var(--panel)] shadow-lg">
                     <For each={props.options}>
                         {(option) => (
-                            <div
-                                class={`px-3 py-2.5 cursor-pointer truncate ${
+                            <button
+                                type="button"
+                                aria-pressed={option.code === props.value}
+                                class={`block w-full min-h-11 text-left px-3 py-2.5 cursor-pointer truncate ${
                                     option.code === props.value
                                         ? "bg-pink-50 text-[#ec4899] dark:bg-pink-900/20"
                                         : "hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -75,7 +84,7 @@ export default function FontPicker(props: FontPickerProps) {
                                 onClick={() => pick(option.code)}
                             >
                                 {option.name}
-                            </div>
+                            </button>
                         )}
                     </For>
                 </div>

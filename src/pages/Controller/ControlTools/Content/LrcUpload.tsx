@@ -46,9 +46,9 @@ export default function LrcUpload() {
     });
 
     return (
-        <section class="flex flex-col gap-3 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-            <div class="flex flex-row items-center gap-3 flex-wrap">
-                <h3 class="text-xl font-normal">歌词文件 (.lrc)</h3>
+        <section class="flex flex-col gap-3 p-3 md:p-4 rounded-lg border border-gray-200 dark:border-gray-700">
+            <div class="flex flex-row items-center gap-2 md:gap-3 flex-wrap max-md:justify-between">
+                <h3 class="text-lg md:text-xl font-normal">歌词文件 (.lrc)</h3>
                 <Button
                     class="px-3 py-1"
                     onClick={() => void refreshSong()}
@@ -56,7 +56,7 @@ export default function LrcUpload() {
                 >
                     刷新歌曲
                 </Button>
-                <span class="text-sm text-gray-500">
+                <span class="text-sm text-gray-500 wrap-anywhere max-md:basis-full">
                     当前歌曲：{songTitle() ?? "无（需先播放一首歌）"}
                 </span>
             </div>

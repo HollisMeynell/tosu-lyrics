@@ -3,6 +3,16 @@ export type AlignType = "left" | "center" | "right";
 /** 主 / 副一对值，与后端 `Pair<T>` 对应 */
 export type Pair<T> = { first: T; second: T };
 
+export type LyricMotion = {
+    transition: "scroll" | "slideLeft" | "slideRight" | "fade" | "none";
+    easing: "smooth" | "easeOut" | "linear" | "spring";
+    durationMs: number;
+    character: "none" | "typewriter" | "rise" | "pop";
+    staggerMs: number;
+    progress: boolean;
+    progressColor: string;
+};
+
 /**
  * 后端 `/api/settings` 的完整设置（B-03）。
  * 字段名与后端 `LyricSettings` 的 camelCase 序列化一一对应。
@@ -28,10 +38,13 @@ export type SettingsDto = {
     lyricLines: number;
     /** 主 / 副歌词阴影 */
     shadow: Pair<Shadow>;
+    motion: LyricMotion;
 };
 
 /** 需要更新的设置字段（PATCH 用，未出现的字段保持服务端原值） */
-export type SettingsPatch = Partial<SettingsDto>;
+export type SettingsPatch = Partial<Omit<SettingsDto, "motion">> & {
+    motion?: Partial<LyricMotion>;
+};
 
 /** 后端统一错误结构 */
 export type ApiErrorBody = {

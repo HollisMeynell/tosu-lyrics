@@ -34,7 +34,7 @@ export default function Content() {
         )
     );
     return (
-        <div class="flex flex-col gap-4 h-full">
+        <div class="flex flex-col gap-4 min-w-0 md:h-full">
             <div class="header space-x-4">
                 <h2 class="text-xl font-medium inline">歌词内容控制</h2>
                 <Show when={controller.current()}>

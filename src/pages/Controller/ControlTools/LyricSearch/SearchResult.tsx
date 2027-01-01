@@ -87,11 +87,12 @@ const SearchResult: Component<{
 
     return (
         <div class="flex flex-col gap-3">
-            <div class="flex flex-col items-start gap-3">
+            <div class="grid grid-cols-2 items-center gap-2 md:flex md:flex-col md:items-start md:gap-3">
                 <h3 class="text-xl font-normal">搜索结果</h3>
                 <input
                     type="text"
-                    class="px-3 py-1 min-h-11 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white min-w-40 md:min-w-64"
+                    class="col-span-2 min-w-0 md:min-w-64 px-3 py-1 min-h-11 text-base border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
+                    enterkeyhint="search"
                     placeholder="歌曲标题/艺术家"
                     value={keyword()}
                     onInput={(e) => setKeyword(e.currentTarget.value)}
@@ -119,16 +120,16 @@ const SearchResult: Component<{
                 >
                     {c.listLoading() ? "加载中..." : "加载列表歌词"}
                 </Button>
-                <span class="text-sm text-gray-500">
+                <span class="col-start-2 row-start-1 justify-self-end text-sm text-gray-500">
                     共 {c.candidates().length} 项
                 </span>
             </div>
 
-            <div class="flex flex-col gap-3 max-h-[420px] overflow-y-auto">
+            <div class="flex flex-col gap-3 md:max-h-[420px] md:overflow-y-auto">
                 <For each={c.candidates()}>
                     {(candidate) => (
                         <div class="flex flex-col gap-2 p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-                            <div class="flex flex-row items-center gap-3 flex-wrap">
+                            <div class="flex flex-row items-center gap-2 md:gap-3 flex-wrap wrap-anywhere">
                                 <span
                                     class={`px-2 py-0.5 text-xs rounded shrink-0 ${lyricBadge(statusOf(candidate)).cls}`}
                                 >
@@ -140,7 +141,7 @@ const SearchResult: Component<{
                                 <Show
                                     when={platformUrl(candidate)}
                                     fallback={
-                                        <span class="text-base">
+                                        <span class="max-md:order-first max-md:basis-full text-base">
                                             {candidate.title} —{" "}
                                             {candidate.artist}
                                         </span>
@@ -148,7 +149,7 @@ const SearchResult: Component<{
                                 >
                                     {(url) => (
                                         <a
-                                            class="text-base text-inherit hover:text-[#ec4899] hover:underline"
+                                            class="max-md:order-first max-md:basis-full max-md:py-2.5 text-base text-inherit hover:text-[#ec4899] hover:underline"
                                             href={url()}
                                             target="_blank"
                                             rel="noopener noreferrer"

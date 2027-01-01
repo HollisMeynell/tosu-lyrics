@@ -30,9 +30,10 @@ export default function LyricLines(props: LyricLinesProps) {
     };
 
     return (
-        <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-9">
-            <h2 class="text-xl font-normal">歌词行数</h2>
+        <div class="flex items-center justify-between gap-3">
+            <h2 class="font-medium">歌词行数</h2>
             <Select
+                label="歌词行数"
                 class="min-w-[10rem]"
                 clearable={false}
                 options={options}

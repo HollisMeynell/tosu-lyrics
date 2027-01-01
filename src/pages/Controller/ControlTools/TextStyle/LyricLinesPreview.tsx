@@ -1,9 +1,10 @@
 // 功能: 面板-文字样式（歌词行数预览）
 import { For, createMemo } from "solid-js";
-import { lyricLines } from "@/stores/settingsStore";
+import { fontSize, lyricLines, showSecond } from "@/stores/settingsStore";
 import {
     lineRowHeight,
     lyricBoxHeight,
+    lyricHeightScale,
     normalizeLyricLines,
 } from "@/utils/lyricLines";
 
@@ -18,6 +19,14 @@ const PREVIEW_SCALE = 0.35;
  */
 export default function LyricLinesPreview() {
     const lines = createMemo(() => normalizeLyricLines(lyricLines()));
+    const height = () =>
+        Math.round(
+            lyricBoxHeight(lines()) *
+                lyricHeightScale(
+                    fontSize().first,
+                    showSecond() ? fontSize().second : 0
+                )
+        );
     const rows = createMemo(() => {
         const mid = (lines() - 1) / 2;
         return Array.from({ length: lines() }, (_, i) =>
@@ -39,7 +48,7 @@ export default function LyricLinesPreview() {
                 <div class="w-full max-w-md flex flex-col items-center rounded-lg border border-gray-200 dark:border-gray-700 px-6 py-4 overflow-hidden">
                     <For each={rows()}>
                         {(height, index) => {
-                            const active = index() === (lines() - 1) / 2;
+                            const active = () => index() === (lines() - 1) / 2;
                             return (
                                 <div
                                     class="w-full flex items-center justify-center transition-[height] duration-300"
@@ -49,7 +58,7 @@ export default function LyricLinesPreview() {
                                 >
                                     <div
                                         class={
-                                            active
+                                            active()
                                                 ? "w-1/2 h-2 rounded-full bg-[#ec4899]"
                                                 : "w-1/3 h-1.5 rounded-full bg-gray-300 dark:bg-gray-600"
                                         }
@@ -61,7 +70,7 @@ export default function LyricLinesPreview() {
                 </div>
             </div>
             <p class="text-xs text-gray-500">
-                展示端窗口高度约 {lyricBoxHeight(lines())} px，随行数变化。
+                展示端窗口高度约 {height()} px，随行数变化。
             </p>
         </div>
     );

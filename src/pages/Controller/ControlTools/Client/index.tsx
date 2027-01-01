@@ -115,8 +115,8 @@ export default function ClientList() {
             <div class="flex flex-col gap-4 xl:flex-row xl:items-start">
                 {/* 左侧：客户端列表 + 操作按钮 */}
                 <div class="flex flex-1 min-w-0 flex-col gap-3">
-                    <div class="flex flex-row items-center gap-3 flex-wrap">
-                        <span class="text-sm text-gray-500">
+                    <div class="flex flex-row items-center gap-3 flex-wrap max-md:gap-2">
+                        <span class="text-sm text-gray-500 max-md:w-full">
                             在线 {clients().length} 个（每 {POLL_MS / 1000}{" "}
                             秒自动刷新）
                         </span>
@@ -129,7 +129,7 @@ export default function ClientList() {
                             {loading() ? "刷新中..." : "刷新"}
                         </Button>
                         <Button
-                            class="px-3 py-1"
+                            class="px-3 py-1 max-md:grow"
                             onClick={test}
                             disabled={
                                 busy() || (clients().length === 0 && isGlobal())
@@ -141,7 +141,7 @@ export default function ClientList() {
                                   ? "测试（全部闪烁）"
                                   : "测试（仅选中端闪烁）"}
                         </Button>
-                        <span class="text-sm text-gray-500">
+                        <span class="text-sm text-gray-500 max-md:w-full wrap-anywhere">
                             {isGlobal()
                                 ? "当前：全局模式"
                                 : `当前：仅「${labelOf(selected())}」`}
@@ -166,7 +166,7 @@ export default function ClientList() {
                                     }`}
                                     onClick={() => pick(client.id)}
                                 >
-                                    <span class="text-base">
+                                    <span class="text-base wrap-anywhere">
                                         {clientLabel(client)}
                                     </span>
                                     <Show when={client.identity === null}>

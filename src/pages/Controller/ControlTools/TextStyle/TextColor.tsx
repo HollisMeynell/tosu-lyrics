@@ -16,10 +16,10 @@ export default function TextColor(props: TextColorProps) {
     };
 
     return (
-        <div class="flex flex-col items-start md:flex-row md:items-center gap-4 md:gap-9">
-            <h2 class="text-xl font-normal">文字颜色</h2>
-            <div class="flex flex-row items-center gap-4 flex-wrap">
-                <div class="flex flex-row items-center gap-2">
+        <div class="flex items-center justify-between gap-3 min-h-11 flex-wrap">
+            <h2 class="font-medium">文字颜色</h2>
+            <div class="flex items-center gap-5 pr-2 text-sm">
+                <div class="flex items-center gap-3">
                     <p>主歌词:</p>
                     <ColorSelector
                         class="min-w-6"
@@ -28,7 +28,7 @@ export default function TextColor(props: TextColorProps) {
                         onCommit={(value) => commit("first", value)}
                     />
                 </div>
-                <div class="flex flex-row items-center gap-2">
+                <div class="flex items-center gap-3">
                     <p>副歌词:</p>
                     <ColorSelector
                         class="min-w-6"
