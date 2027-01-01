@@ -26,6 +26,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read release notes from annotated tag
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_REF:refs/release/notes"
+          [[ "$(git rev-parse 'refs/release/notes^{commit}')" == "$(git rev-parse HEAD)" ]]
+          git for-each-ref --format='%(if)%(tag)%(then)%(contents)%(end)' refs/release/notes > release-notes.md
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -79,3 +86,4 @@ jobs:
         with:
           files: release/${{ matrix.target }}
           tag_name: ${{ github.ref_name }}
+          body_path: release-notes.md
