@@ -38,6 +38,12 @@
 | GET            | `/api/font/{name}`                 | 按名称下载字体                                                                                            |
 | GET            | `/api/server/addresses`            | 本机可访问地址列表（`host` / `port` / `addresses`，首位 `preferred` 为推荐局域网地址）                    |
 
+## 歌词搜索
+
+`POST /api/lyrics/search` 可只传 `{"title":"Rain"}`, 也可附带 `artist`. 不传标题或标题为空时使用当前歌曲的原文与罗马字信息. `GET /api/lyrics/search-results` 返回已保存的候选, 沿用搜索时的条件和排序.
+
+两个接口都按[歌词匹配](backend.md#歌词匹配)中的元数据规则排序, 不可自动采用的候选放在后面, 仍可手动预览和绑定. `titleScore` 只表示标题匹配分, 不是综合分. `durationDelta` 为候选时长减去当前音频时长, 单位 ms, 当前时长未知时返回 0.
+
 ## 单曲歌词校准
 
 `PUT /api/lyrics/speed` 接收 `{"bid":123,"speed":1.1}`, `PUT /api/lyrics/offset` 接收 `{"bid":123,"offset":200}`. 两者只修改各自的字段, 成功时返回 `{"ok":true,"offset":200,"speed":1.1}`. `bid` 可省略, 控制台会传入以防切歌误写. 参数无效返回 400, 无歌曲或谱面已切换返回 409, 写入失败不改变播放状态.

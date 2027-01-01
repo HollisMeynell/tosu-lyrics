@@ -72,6 +72,8 @@ pub struct Beatmap {
     #[serde(rename = "titleUnicode")]
     pub title_unicode: Option<String>,
 
+    pub source: Option<String>,
+
     /// 谱面作者
     #[serde(default)]
     pub mapper: String,

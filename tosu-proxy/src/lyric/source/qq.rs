@@ -26,6 +26,7 @@ struct SongList {
 #[derive(Deserialize)]
 struct QQSong {
     songname: String,
+    albumname: Option<String>,
     singer: Vec<Singer>,
     interval: u32,
     songmid: String,
@@ -51,10 +52,7 @@ impl Default for QQLyricSource {
 
 impl QQLyricSource {
     fn search_url(title: &str) -> String {
-        format!(
-            "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=5&format=json&w={}",
-            title
-        )
+        super::search_url(super::QQ_SEARCH_URL_PREFIX, title, "")
     }
 
     fn lyric_url(song_id: &str) -> String {
@@ -98,6 +96,7 @@ impl LyricSource for QQLyricSource {
                     .map(|s| s.name)
                     .collect::<Vec<_>>()
                     .join(", "),
+                album: song.albumname.unwrap_or_default(),
                 // 这里腾讯给的是秒数, 转换一下
                 length: song.interval * 1000,
                 key: song.songmid,

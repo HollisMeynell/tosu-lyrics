@@ -54,17 +54,6 @@ const SearchResult: Component<{
     const c = props.controller;
     const [keyword, setKeyword] = createSignal("");
 
-    /**
-     * 执行搜索。
-     *
-     * - 输入为空 → 按当前播放歌曲搜索（不传条件）。
-     * - 有输入   → 按「歌曲标题/艺术家」解析，`/` 与 `|` 都支持。
-     *
-     * **为什么要处理单值**：后端 `lyric_content_service::search` 要求 title 与
-     * artist **同时非空**，否则会退回"按当前歌曲搜索" —— 表现就是"点了搜索却没生效"。
-     * 所以只填一个值时把它同时作为标题与艺术家发送，确保请求真的带上用户输入。
-     * 后端与搜索评分逻辑未做任何修改。
-     */
     const doSearch = async () => {
         const raw = keyword().trim();
         if (!raw) {
@@ -75,9 +64,7 @@ const SearchResult: Component<{
             .split(/[/|]/)
             .map((s) => s.trim())
             .filter((s) => s.length > 0);
-        const title = parts[0] ?? raw;
-        const artist = parts[1] ?? title;
-        await c.search(title, artist);
+        await c.search(parts[0] ?? raw, parts[1]);
     };
 
     const statusOf = (candidate: Candidate) =>
@@ -93,7 +80,7 @@ const SearchResult: Component<{
                     type="text"
                     class="col-span-2 min-w-0 md:min-w-64 px-3 py-1 min-h-11 text-base border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
                     enterkeyhint="search"
-                    placeholder="歌曲标题/艺术家"
+                    placeholder="歌名 或 歌名/歌手"
                     value={keyword()}
                     onInput={(e) => setKeyword(e.currentTarget.value)}
                     onKeyDown={(e) => {

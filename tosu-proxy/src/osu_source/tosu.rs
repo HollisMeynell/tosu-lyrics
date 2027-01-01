@@ -226,6 +226,7 @@ impl TosuWebsocketClient {
             artist_unicode: tosu_data.beatmap.artist_unicode.take().unwrap_or_default(),
             title: tosu_data.beatmap.title.take().unwrap_or_default(),
             title_unicode: tosu_data.beatmap.title_unicode.take().unwrap_or_default(),
+            source: tosu_data.beatmap.source.take().unwrap_or_default(),
         };
 
         self.on_osu_state_change(super::OsuState::Song(info)).await;

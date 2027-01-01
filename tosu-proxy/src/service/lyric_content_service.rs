@@ -2,7 +2,9 @@ use crate::database::LyricBindingEntity;
 use crate::error::{Error, Result};
 use crate::lyric::{Lyric, LyricLine, LyricSource, LyricSourceEnum, SongInfo};
 use crate::model::shared::LyricTiming;
-use crate::service::lyric_service::{LyricService, STALE_REQUEST, SongIdent, lyric_service};
+use crate::service::lyric_service::{
+    CandidateList, LyricService, STALE_REQUEST, SongIdent, lyric_service,
+};
 use crate::service::{LYRIC_SERVICE, TimingChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,17 +26,12 @@ fn to_candidate(
     source: &str,
     song: &SongInfo,
     binding: Option<&(String, String)>,
-    query: Option<(&str, i64)>,
+    scores: Option<(i32, i64)>,
 ) -> Candidate {
     let active = binding
         .map(|(st, sk)| st == source && sk == &song.key)
         .unwrap_or(false);
-    let title_score = query
-        .map(|(title, _)| crate::lyric::title_score(title, &song.title))
-        .unwrap_or(0);
-    let duration_delta = query
-        .map(|(_, cur_len)| song.length as i64 - cur_len)
-        .unwrap_or(0);
+    let (title_score, duration_delta) = scores.unwrap_or_default();
     Candidate {
         source: source.to_string(),
         key: song.key.clone(),
@@ -47,14 +44,25 @@ fn to_candidate(
     }
 }
 
-fn sort_candidates(items: &mut [Candidate]) {
-    items.sort_by(|a, b| {
-        b.title_score
-            .cmp(&a.title_score)
-            .then_with(|| a.duration_delta.abs().cmp(&b.duration_delta.abs()))
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+async fn ranked_candidates(list: CandidateList) -> Vec<Candidate> {
+    let (_, binding) = current_context().await;
+    let songs = list.songs.iter().map(|(source, song)| (*source, song));
+    list.query
+        .rank(songs)
+        .into_iter()
+        .map(|item| {
+            let delta = match list.query.length {
+                0 => 0,
+                length => item.song.length as i64 - length as i64,
+            };
+            to_candidate(
+                item.source,
+                item.song,
+                binding.as_ref(),
+                Some((item.title_score, delta)),
+            )
+        })
+        .collect()
 }
 
 async fn current_binding(sid: i32) -> Option<(String, String)> {
@@ -75,33 +83,7 @@ async fn current_context() -> (Option<SongIdent>, Option<(String, String)>) {
 }
 
 pub async fn candidates() -> Vec<Candidate> {
-    let (ident, binding) = current_context().await;
-    let _ = ident;
-    let query = query_of(&ident).await;
-    let mut items: Vec<Candidate> = crate::service::lyric_candidates()
-        .await
-        .into_iter()
-        .map(|(source, song)| {
-            to_candidate(
-                source,
-                &song,
-                binding.as_ref(),
-                query.as_ref().map(|(t, l)| (t.as_str(), *l)),
-            )
-        })
-        .collect();
-    sort_candidates(&mut items);
-    items
-}
-
-async fn query_of(ident: &Option<SongIdent>) -> Option<(String, i64)> {
-    let ident = ident.as_ref()?;
-    let svc = lyric_service().await;
-    let song = svc.get_now_song()?;
-    if song.bid as i32 != ident.bid {
-        return None;
-    }
-    Some((ident.title.clone(), song.length as i64))
+    ranked_candidates(crate::service::lyric_candidates().await).await
 }
 
 async fn current_length() -> i64 {
@@ -112,36 +94,8 @@ async fn current_length() -> i64 {
 }
 
 pub async fn search(title: Option<String>, artist: Option<String>) -> Result<Vec<Candidate>> {
-    let (title, artist) = match (title, artist) {
-        (Some(t), Some(a)) if !t.is_empty() && !a.is_empty() => (t, a),
-        _ => {
-            let svc = lyric_service().await;
-            let key = svc
-                .get_now_song()
-                .ok_or_else(|| Error::Runtime("no_song:当前没有播放中的歌曲，无法搜索".into()))?;
-            (
-                key.title_unicode.to_string(),
-                key.artist_unicode.to_string(),
-            )
-        }
-    };
-
     let found = LyricService::search_now(title, artist).await?;
-    let (ident, binding) = current_context().await;
-    let query = query_of(&ident).await;
-    let mut items: Vec<Candidate> = found
-        .into_iter()
-        .map(|(source, song)| {
-            to_candidate(
-                source,
-                &song,
-                binding.as_ref(),
-                query.as_ref().map(|(t, l)| (t.as_str(), *l)),
-            )
-        })
-        .collect();
-    sort_candidates(&mut items);
-    Ok(items)
+    Ok(ranked_candidates(found).await)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +195,7 @@ pub async fn apply_source(source: &str, key: &str) -> Result<Candidate> {
 async fn find_candidate_meta(source: &str, key: &str) -> Option<(String, String, u32)> {
     crate::service::lyric_candidates()
         .await
+        .songs
         .into_iter()
         .find(|(name, song)| *name == source && song.key == key)
         .map(|(_, song)| (song.title, song.artist, song.length))
@@ -318,6 +273,7 @@ mod test {
         SongInfo {
             title: title.into(),
             artist: artist.into(),
+            album: String::new(),
             length: 256_000,
             key: key.into(),
         }

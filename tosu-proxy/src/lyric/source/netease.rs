@@ -25,7 +25,13 @@ struct NeteaseSong {
     id: i64,
     name: String,
     artists: Vec<NeteaseArtist>,
+    album: Option<NeteaseAlbum>,
     duration: u32,
+}
+
+#[derive(Deserialize)]
+struct NeteaseAlbum {
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,7 +64,11 @@ impl Default for NeteaseLyricSource {
 
 impl NeteaseLyricSource {
     fn search_url(title: &str) -> String {
-        format!("{}/search/get?s={}&type=1&limit=5", NETEASE_API_BASE, title)
+        super::search_url(
+            super::NETEASE_SEARCH_URL_PREFIX,
+            title,
+            super::NETEASE_SEARCH_URL_SUFFIX,
+        )
     }
 
     fn lyric_url(song_id: &str) -> String {
@@ -102,6 +112,7 @@ impl LyricSource for NeteaseLyricSource {
                     .map(|a| a.name)
                     .collect::<Vec<_>>()
                     .join(", "),
+                album: song.album.and_then(|a| a.name).unwrap_or_default(),
                 length: song.duration,
                 key: song.id.to_string(),
             })

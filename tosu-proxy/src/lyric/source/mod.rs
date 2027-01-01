@@ -3,29 +3,29 @@ mod qq;
 
 use super::Lyric;
 use crate::error::{Error, Result};
+use crate::osu_source::OsuSongInfo;
 use async_trait::async_trait;
+use futures_util::future::join_all;
 pub use netease::NeteaseLyricSource;
 pub use qq::QQLyricSource;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::ops::Deref;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use tracing::{debug, error};
+use tracing::debug;
 
 const NO_LENGTH: u32 = 0;
 /// 候选与音频时长的最大允许差(毫秒), 超过视为不同歌曲
 const MAX_LENGTH_DIFF: u32 = 15000;
 /// 时长非常接近(毫秒), 得满分
 const GOOD_LENGTH_DIFF: u32 = 8000;
-/// 标题有效字符数 <= 该值视为"短/常见"标题, 搜索时附加 artist
 const SHORT_TITLE_CHARS: usize = 6;
-/// 排名第一的候选标题+版本评分低于该值视为与目标歌曲明显无关, 不采用
 const MIN_TITLE_SCORE: i32 = 45;
-/// 标题达到该分数即视为"强匹配"(完全一致 / 候选含完整目标标题 / 只差一个附录),
-/// 此时 artist 只参与排序, 不再能否决候选
 const TITLE_STRONG_SCORE: i32 = 85;
+const VERSION_CONFLICT: i32 = -10;
+const MAX_QUALITY_BONUS: i32 = 5;
+const FETCH_LIMIT_PER_SOURCE: usize = 3;
 
 const QQ_SEARCH_URL_PREFIX: &str =
     "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=5&format=json&w=";
@@ -51,8 +51,13 @@ fn search_url_limit(source: &str) -> Option<(&'static str, &'static str, usize)>
     }
 }
 
+fn search_url(prefix: &str, query: &str, suffix: &str) -> String {
+    let term = percent_encoding::utf8_percent_encode(query, percent_encoding::NON_ALPHANUMERIC);
+    format!("{prefix}{term}{suffix}")
+}
+
 fn encoded_search_url_len(prefix: &str, query: &str, suffix: &str) -> Option<usize> {
-    reqwest::Url::parse(&format!("{prefix}{query}{suffix}"))
+    reqwest::Url::parse(&search_url(prefix, query, suffix))
         .ok()
         .map(|u| u.as_str().len())
 }
@@ -105,10 +110,13 @@ static_source! {
     NETEASE_LYRIC_SOURCE: NeteaseLyricSource,
 }
 
-// 词条使用词边界，不包含句点等非词字符。
 static VERSION_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(remastered|remaster|remix|live|tv[ -]?size|tv[ -]?ver|short[ -]?ver|game[ -]?ver|full[ -]?ver|version|ver|instrumental|inst|off[ -]?vocal|acoustic|cover|edit|original|sped[ -]?up|slowed|nightcore)\b",
+        r"(?ix)\b(?:
+            (?:tv|short|game|full)[\s.-]?(?:size|ver(?:sion)?|edit|cut|mix|length) |
+            remaster(?:ed)?|remix|live|instrumental|inst|off[\s-]?vocal|karaoke|
+            acoustic|cover|edit|original|sped[\s-]?up|speed[\s-]?up|slowed|nightcore|ver(?:sion)?
+        )\b|电视版|TV版|TVサイズ|ゲームサイズ|游戏版|完整版|短版|现场版|翻唱版?|伴奏版?|纯音乐|加速版|降速版|慢速版|混音版|カラオケ|インスト版?",
     )
     .unwrap()
 });
@@ -138,10 +146,31 @@ fn strip_bracket_content(s: &str) -> String {
     out
 }
 
-fn version_tags(s: &str) -> Vec<String> {
+fn version_tags(s: &str) -> HashSet<String> {
     VERSION_TAG_RE
         .find_iter(s)
-        .map(|m| m.as_str().to_lowercase())
+        .filter_map(|m| {
+            let tag = normalize_title(m.as_str());
+            let alias = match tag.as_str() {
+                "ver" | "version" => return None,
+                t if t.starts_with("tv") || t == "电视版" => "tv",
+                t if t.starts_with("game") || matches!(t, "游戏版" | "ゲームサイズ") => {
+                    "game"
+                }
+                t if t.starts_with("short") || t == "短版" => "short",
+                t if t.starts_with("full") || t == "完整版" => "full",
+                "inst" | "offvocal" | "karaoke" | "伴奏" | "伴奏版" | "纯音乐" | "カラオケ"
+                | "インスト" | "インスト版" => "instrumental",
+                "spedup" | "加速版" => "speedup",
+                "降速版" | "慢速版" => "slowed",
+                "翻唱" | "翻唱版" => "cover",
+                "现场版" => "live",
+                "混音版" => "remix",
+                "remastered" => "remaster",
+                _ => return Some(tag),
+            };
+            Some(alias.to_owned())
+        })
         .collect()
 }
 
@@ -171,24 +200,26 @@ pub(crate) fn title_score(query: &str, candidate: &str) -> i32 {
     if q == c {
         return 100;
     }
-    if c.contains(&q) {
-        return 90;
-    }
     let (qb, cb) = (
         normalize_title(&strip_bracket_content(query)),
         normalize_title(&strip_bracket_content(candidate)),
     );
     if !qb.is_empty() && qb == cb {
-        return 85;
+        return if q == qb { 90 } else { 85 };
     }
     let (qc, cc) = (core_title(query), core_title(candidate));
     if !qc.is_empty() && qc == cc {
-        return 85;
+        return if q == qc { 90 } else { 85 };
     }
-    if q.contains(&c) {
+    let q = if qb.is_empty() { &q } else { &qb };
+    let c = if cb.is_empty() { &c } else { &cb };
+    if c.contains(q) || q.contains(c) {
+        if is_short_title(q) || is_short_title(c) {
+            return 35;
+        }
         return 60;
     }
-    20 + (bigram_similarity(&q, &c) * 50.0) as i32
+    20 + (bigram_similarity(q, c) * 50.0) as i32
 }
 
 const ARTIST_SEPARATORS: [char; 18] = [
@@ -196,8 +227,17 @@ const ARTIST_SEPARATORS: [char; 18] = [
 ];
 
 // x 需两侧空格以免拆散名字；feat. 允许直接接中日文署名。
-const ARTIST_JOINERS: [&str; 7] = [
-    " feat.", " feat ", " vs.", " vs ", " x ", " with ", " meets ",
+const ARTIST_JOINERS: [&str; 10] = [
+    " feat.",
+    " feat ",
+    " ft.",
+    " ft ",
+    " featuring ",
+    " vs.",
+    " vs ",
+    " x ",
+    " with ",
+    " meets ",
 ];
 
 fn artist_parts(query: &str) -> Vec<String> {
@@ -205,7 +245,13 @@ fn artist_parts(query: &str) -> Vec<String> {
         .to_lowercase()
         .split(|ch: char| ARTIST_SEPARATORS.contains(&ch))
         .flat_map(split_artist_joiners)
-        .map(|s| s.trim().to_string())
+        .map(|s| {
+            normalize_title(
+                s.trim()
+                    .trim_start_matches("cv:")
+                    .trim_start_matches("cv\u{ff1a}"),
+            )
+        })
         .filter(|t| t.chars().count() >= 2)
         .collect()
 }
@@ -232,18 +278,16 @@ fn split_artist_joiners(part: &str) -> Vec<String> {
 }
 
 fn artist_score(query: &str, candidate: &str) -> i32 {
+    let q = normalize_title(query);
+    if !q.is_empty() && q == normalize_title(candidate) {
+        return 20;
+    }
     let parts = artist_parts(query);
     if parts.is_empty() {
         return 0;
     }
-    let c = normalize_title(candidate);
-    let hit = parts
-        .iter()
-        .filter(|t| {
-            let normalized = normalize_title(t);
-            !normalized.is_empty() && c.contains(&normalized)
-        })
-        .count();
+    let other = artist_parts(candidate);
+    let hit = parts.iter().filter(|t| other.contains(t)).count();
     (hit * 20 / parts.len()) as i32
 }
 
@@ -262,25 +306,24 @@ fn length_score(candidate: u32, audio: u32) -> i32 {
 }
 
 fn version_adjust(query: &str, candidate: &str, title_s: i32) -> i32 {
-    if title_s < 60 {
+    if title_s < MIN_TITLE_SCORE {
         return 0;
     }
     let qt = version_tags(query);
     let ct = version_tags(candidate);
-    if qt.is_empty() && ct.is_empty() {
-        return 0;
-    }
     if qt.is_empty() {
+        if ct.contains("instrumental") {
+            return VERSION_CONFLICT;
+        }
+        if ct
+            .iter()
+            .any(|t| !matches!(t.as_str(), "remaster" | "full" | "original"))
+        {
+            return -25;
+        }
         return 0;
     }
-    if ct.is_empty() {
-        return -10;
-    }
-    if qt.iter().any(|t| ct.contains(t)) {
-        10
-    } else {
-        -10
-    }
+    if qt == ct { 10 } else { VERSION_CONFLICT }
 }
 
 fn is_same_song(anchor: &SongInfo, candidate: &SongInfo) -> bool {
@@ -300,8 +343,11 @@ fn is_same_song(anchor: &SongInfo, candidate: &SongInfo) -> bool {
 }
 
 fn is_generic_artist(artist: &str) -> bool {
-    let a = artist.to_lowercase();
-    a.contains("various artist") || a.contains("unknown artist") || a == "various" || a == "unknown"
+    let a = artist.trim().to_lowercase();
+    a.is_empty()
+        || a.contains("various artist")
+        || a.contains("unknown artist")
+        || matches!(a.as_str(), "various" | "unknown" | "未知歌手" | "群星")
 }
 
 static CLIENT: LazyLock<Client> = LazyLock::new(|| {
@@ -322,8 +368,257 @@ pub struct SongInfoKey {
 pub struct SongInfo {
     pub title: String,
     pub artist: String,
+    #[serde(skip)]
+    pub album: String,
     pub length: u32,
     pub key: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct MatchQuery {
+    titles: Vec<String>,
+    artists: Vec<String>,
+    source: String,
+    pub length: u32,
+}
+
+pub(crate) struct RankedSong<'a> {
+    pub source: &'static str,
+    pub song: &'a SongInfo,
+    pub title_score: i32,
+    pub score: i32,
+    pub eligible: bool,
+}
+
+impl MatchQuery {
+    pub fn new(title: &str, artist: &str, length: u32) -> Self {
+        let mut query = Self {
+            length,
+            ..Self::default()
+        };
+        query.add_names(title, artist);
+        query
+    }
+
+    pub fn for_song(song: &OsuSongInfo) -> Self {
+        let mut query = Self::new(
+            &song.title_unicode,
+            &song.artist_unicode,
+            song.length.max(0) as u32,
+        );
+        query.add_names(&song.title, &song.artist);
+        query.source = normalize_title(&song.source);
+        query
+    }
+
+    fn add_names(&mut self, title: &str, artist: &str) {
+        let title = title.trim();
+        let artist = artist.trim();
+        if !title.is_empty() && !self.titles.iter().any(|t| t.eq_ignore_ascii_case(title)) {
+            self.titles.push(title.into());
+        }
+        if !is_generic_artist(artist)
+            && !self.artists.iter().any(|a| a.eq_ignore_ascii_case(artist))
+        {
+            self.artists.push(artist.into());
+        }
+    }
+
+    pub async fn search(&self, source: &(impl LyricSource + ?Sized)) -> Result<Vec<SongInfo>> {
+        let mut terms = self.titles.clone();
+        if let Some((prefix, suffix, max)) = search_url_limit(source.name()) {
+            for i in 0..self.titles.len().max(self.artists.len()) {
+                let Some(title) = self.titles.get(i).or(self.titles.first()) else {
+                    break;
+                };
+                let Some(artist) = self.artists.get(i).or(self.artists.first()) else {
+                    break;
+                };
+                let term = format!("{title} {artist}");
+                if encoded_search_url_len(prefix, &term, suffix).is_some_and(|len| len <= max) {
+                    terms.push(term);
+                }
+            }
+        }
+        let results = join_all(terms.iter().map(|term| source.search_music(term))).await;
+        let mut songs = Vec::new();
+        let mut seen = HashSet::new();
+        let mut failure = None;
+        for result in results {
+            match result {
+                Ok(list) => songs.extend(list.into_iter().filter(|s| seen.insert(s.key.clone()))),
+                Err(err) => failure = Some(err),
+            }
+        }
+        if songs.is_empty()
+            && let Some(err) = failure
+        {
+            return Err(err);
+        }
+        Ok(songs)
+    }
+
+    fn context_score(&self, song: &SongInfo) -> i32 {
+        let album = normalize_title(&song.album);
+        let source_hit = self.source.chars().count() >= 2
+            && (album.contains(&self.source)
+                || normalize_title(&song.title).contains(&self.source));
+        let album_hit =
+            !album.is_empty() && self.titles.iter().any(|t| normalize_title(t) == album);
+        15 * i32::from(source_hit) + 5 * i32::from(album_hit)
+    }
+
+    pub fn rank<'a>(
+        &self,
+        songs: impl IntoIterator<Item = (&'static str, &'a SongInfo)>,
+    ) -> Vec<RankedSong<'a>> {
+        let version_title = self
+            .titles
+            .iter()
+            .max_by_key(|t| version_tags(t).len())
+            .map_or("", String::as_str);
+        let short = self.titles.iter().any(|t| {
+            let core = core_title(&strip_bracket_content(t));
+            is_short_title(if core.is_empty() { t } else { &core })
+        });
+        let mut ranked: Vec<_> = songs
+            .into_iter()
+            .map(|(source, song)| {
+                let title = self
+                    .titles
+                    .iter()
+                    .map(|t| title_score(t, &song.title))
+                    .max()
+                    .unwrap_or(0);
+                let artist = self
+                    .artists
+                    .iter()
+                    .map(|a| artist_score(a, &song.artist))
+                    .max()
+                    .unwrap_or(0);
+                let conflict =
+                    artist == 0 && !self.artists.is_empty() && !is_generic_artist(&song.artist);
+                let version = version_adjust(version_title, &song.title, title);
+                let eligible = (self.length == NO_LENGTH
+                    || song.length.abs_diff(self.length) <= MAX_LENGTH_DIFF)
+                    && title >= MIN_TITLE_SCORE
+                    && version != VERSION_CONFLICT
+                    && (title >= TITLE_STRONG_SCORE || artist > 0)
+                    && !(short && conflict);
+                let artist = if conflict { -25 } else { artist + artist / 2 };
+                let score = title
+                    + artist
+                    + version
+                    + length_score(song.length, self.length)
+                    + self.context_score(song);
+                RankedSong {
+                    source,
+                    song,
+                    title_score: title,
+                    score,
+                    eligible,
+                }
+            })
+            .collect();
+        let delta =
+            |song: &SongInfo| (self.length != NO_LENGTH).then(|| song.length.abs_diff(self.length));
+        ranked.sort_by(|a, b| {
+            b.eligible
+                .cmp(&a.eligible)
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| b.title_score.cmp(&a.title_score))
+                .then_with(|| delta(a.song).cmp(&delta(b.song)))
+                .then_with(|| a.source.cmp(b.source))
+                .then_with(|| a.song.key.cmp(&b.song.key))
+        });
+        ranked
+    }
+
+    pub async fn best_lyric(&self, ranked: &[RankedSong<'_>]) -> Option<Lyric> {
+        let mut counts = HashMap::new();
+        let candidates: Vec<_> = ranked
+            .iter()
+            .filter(|item| item.eligible)
+            .filter(|item| {
+                let count = counts.entry(item.source).or_insert(0);
+                *count += 1;
+                *count <= FETCH_LIMIT_PER_SOURCE
+            })
+            .collect();
+        let mut best = None;
+        let mut best_score = i32::MIN;
+        for batch in candidates.chunks(2) {
+            if batch[0].score + MAX_QUALITY_BONUS <= best_score {
+                break;
+            }
+            let fetched = join_all(batch.iter().map(|item| async move {
+                let source = LyricSourceEnum::get_by_name(item.source)?;
+                let raw = source.fetch_lyrics(&item.song.key).await.ok()?;
+                let lyric: Lyric = raw.try_into().ok()?;
+                let quality = lyric_quality(&lyric, self.length)?;
+                debug!(
+                    "候选 {}:{} 匹配={} 正文={quality}",
+                    item.source, item.song.key, item.score
+                );
+                Some((item.score + quality, lyric))
+            }))
+            .await;
+            for (score, lyric) in fetched.into_iter().flatten() {
+                if score > best_score {
+                    best = Some(lyric);
+                    best_score = score;
+                }
+            }
+        }
+        best
+    }
+}
+
+static NON_LYRIC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?ix)^(?:
+        (?:(?:作\s*)?[词詞曲](?:\s*[/&]\s*(?:作\s*)?曲)?|[编編]\s*曲|制作人?|演唱|歌手|原唱|翻唱|混音|母带|录音|和声|吉他|贝斯|监制|出品|发行|版权|企划|统筹|策划|制作公司|发行公司|
+            lyrics?(?:\s+by)?|lyricist|words|music(?:\s+by)?|composer|arrang(?:er|ed\s+by)|vocals?|producer|written\s+by)\s*[:\x{ff1a}] |
+        (?:纯音乐|[暂暫][无無]歌[词詞]|此歌曲为没有填词|本歌曲为纯音乐|请欣赏|暂无翻译|未经(?:许可|授权)|www\.|https?://) |
+        (?:instrumental|no\s+lyrics|music)\s*$
+    )").unwrap()
+});
+
+fn lyric_quality(lyric: &Lyric, length: u32) -> Option<i32> {
+    let mut unique = HashSet::new();
+    let mut count = 0;
+    let mut late = 0;
+    let mut first = None;
+    let mut last = 0.0;
+    for line in lyric.get_lyrics() {
+        let text = line.origin.as_deref().unwrap_or_default().trim();
+        if !text.chars().any(char::is_alphanumeric) || NON_LYRIC_RE.is_match(text) {
+            continue;
+        }
+        if length != NO_LENGTH && line.time * 1000.0 > length.saturating_add(MAX_LENGTH_DIFF) as f32
+        {
+            late += 1;
+            continue;
+        }
+        first.get_or_insert(line.time);
+        last = line.time;
+        unique.insert(text);
+        count += 1;
+    }
+    let span = last - first?;
+    if count < 5 || unique.len() < 2 || span < 3.0 || late >= count {
+        return None;
+    }
+    if late > 0
+        || unique.len() * 5 < count
+        || (length != NO_LENGTH && span * 1000.0 < length as f32 * 0.15)
+    {
+        return Some(-15);
+    }
+    Some(if unique.len() >= 8 {
+        MAX_QUALITY_BONUS
+    } else {
+        0
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,79 +664,16 @@ pub trait LyricSource: Send + Sync {
         length: u32,
         artist: &str,
     ) -> Vec<&'a SongInfo> {
-        let query_tags = version_tags(title);
-        let mut ranked: Vec<(&'a SongInfo, i32)> = songs
-            .iter()
-            .filter(|song| length == NO_LENGTH || song.length.abs_diff(length) <= MAX_LENGTH_DIFF)
-            .filter(|song| {
-                query_tags.is_empty()
-                    || version_tags(&song.title)
-                        .iter()
-                        .any(|tag| query_tags.contains(tag))
-            })
-            .map(|song| {
-                let title_s = title_score(title, &song.title);
-                let mut score = title_s;
-                score += artist_score(artist, &song.artist);
-                score += length_score(song.length, length);
-                score += version_adjust(title, &song.title, title_s);
-                (song, score)
-            })
-            .collect();
-        ranked.sort_unstable_by_key(|(_, score)| std::cmp::Reverse(*score));
-        ranked.into_iter().map(|(song, _)| song).collect()
+        MatchQuery::new(title, artist, length)
+            .rank(songs.iter().map(|song| ("", song)))
+            .into_iter()
+            .filter(|item| item.eligible)
+            .map(|item| item.song)
+            .collect()
     }
 
     async fn search_all_music(&self, title: &str, artist: &str) -> Result<Vec<SongInfo>> {
-        let artist_usable = !artist.trim().is_empty();
-        let with_artist = if artist_usable {
-            format!("{title} {artist}")
-        } else {
-            String::new()
-        };
-
-        if !artist_usable {
-            debug!("[perf] (s) {} 分支=仅 title(artist 为空)", self.name());
-            return self.search_music(title).await;
-        }
-
-        let within_limit = match search_url_limit(self.name()) {
-            Some((prefix, suffix, max)) => {
-                match encoded_search_url_len(prefix, &with_artist, suffix) {
-                    Some(len) => len <= max,
-                    None => false,
-                }
-            }
-            None => false,
-        };
-        if !within_limit {
-            debug!(
-                "[perf] (s) {} 分支=超长跳过 title+artist(仅用 title) query_chars={}",
-                self.name(),
-                with_artist.chars().count(),
-            );
-            return self.search_music(title).await;
-        }
-
-        debug!(
-            "[perf] (s) {} 分支=title+artist 并发 query_chars={}",
-            self.name(),
-            with_artist.chars().count(),
-        );
-        let (by_title, by_artist) =
-            tokio::join!(self.search_music(title), self.search_music(&with_artist));
-        let mut merged = by_title?;
-        for song in by_artist? {
-            if !merged.iter().any(|m| m.key == song.key) {
-                merged.push(song);
-            }
-        }
-        debug!(
-            "[perf] (s) {} 分支结束=title+artist 并发 候选={}",
-            self.name(),
-            merged.len()
-        );
-        Ok(merged)
+        MatchQuery::new(title, artist, NO_LENGTH).search(self).await
     }
 
     async fn search_lyrics(
@@ -451,118 +683,25 @@ pub trait LyricSource: Send + Sync {
         length: u32,
         artist: &str,
     ) -> Result<Option<LyricResult>> {
-        if song_all.is_empty() {
+        let songs = Self::preferred_song(song_all, title, length, artist);
+        let Some(top) = songs.first() else {
             return Ok(None);
-        }
-        let original_first_key = song_all[0].key.clone();
-
-        let need_extra = !artist.trim().is_empty()
-            && !is_generic_artist(artist)
-            && !is_short_title(title)
-            && Self::preferred_song(song_all, title, length, artist)
-                .first()
-                .map(|c| artist_score(artist, &c.artist) == 0)
-                .unwrap_or(false);
-        if need_extra {
-            debug!(
-                "[perf] (8b) {} need_extra 命中(候选池={}), title+artist 已并发合并, 不再发第二次搜索",
-                self.name(),
-                song_all.len(),
-            );
-        }
-
-        let song = Self::preferred_song(song_all, title, length, artist);
-        if song.is_empty() {
-            return Ok(None);
-        }
-
-        let top = song.first().expect("ranked list is not empty");
-        let title_s = title_score(title, &top.title);
-        let version_s = version_adjust(title, &top.title, title_s);
-        let artist_required = !artist.trim().is_empty() && !is_generic_artist(artist);
-        let artist_ok = !artist_required || artist_score(artist, &top.artist) > 0;
-        let title_strong = title_s >= TITLE_STRONG_SCORE;
-        let exempt = length != NO_LENGTH
-            && title_s < TITLE_STRONG_SCORE
-            && top.key == original_first_key
-            && top.length.abs_diff(length) <= GOOD_LENGTH_DIFF;
-        if title_s + version_s < MIN_TITLE_SCORE {
-            debug!(
-                "首选候选与目标差异过大(标题{title_s} 版本{version_s}), 放弃该源: {}",
-                top.title
-            );
-            return Ok(None);
-        }
-        if !artist_ok && !title_strong && !exempt {
-            debug!(
-                "首选候选不可靠(标题{title_s} 版本{version_s} 歌手匹配{artist_ok}), 放弃该源: {}",
-                top.title
-            );
-            return Ok(None);
-        }
-
-        let mut attempt_count = 0usize;
-        for info in &song {
-            if is_same_song(top, info) {
-                attempt_count += 1;
-            }
-        }
-        debug!(
-            "[perf] (10) {} 候选池={} 将串行尝试={} title_s={} version_s={} artist_ok={} title_strong={} exempt={}",
-            self.name(),
-            song.len(),
-            attempt_count,
-            title_s,
-            version_s,
-            artist_ok,
-            title_strong,
-            exempt,
-        );
-
-        for info in &song {
-            if !is_same_song(top, info) {
-                debug!("跳过与首选不同曲的候选: {}", info.title);
+        };
+        for song in songs
+            .iter()
+            .filter(|s| is_same_song(top, s))
+            .take(FETCH_LIMIT_PER_SOURCE)
+        {
+            let Ok(raw) = self.fetch_lyrics(&song.key).await else {
                 continue;
-            }
-            let t0 = std::time::Instant::now();
-            let lyrics = match self.fetch_lyrics(&info.key).await {
-                Ok(lyrics) => lyrics,
-                Err(err) => {
-                    debug!(
-                        "[perf] (10) {} 候选={} 请求失败 耗时={}ms: {err}",
-                        self.name(),
-                        info.key,
-                        t0.elapsed().as_millis(),
-                    );
-                    error!("获取歌词失败(候选 {}): {}", info.key, err);
-                    continue;
-                }
             };
-            if lyrics.is_none() {
-                debug!(
-                    "[perf] (10) {} 候选={} 无歌词 耗时={}ms",
-                    self.name(),
-                    info.key,
-                    t0.elapsed().as_millis(),
-                );
-                continue;
-            }
-            match <LyricResult as TryInto<Lyric>>::try_into(lyrics.clone()) {
-                Ok(lyric) if lyric.get_lyrics().len() > 4 => {
-                    debug!(
-                        "[perf] (10) {} 候选={} **采用** 耗时={}ms 行数={}",
-                        self.name(),
-                        info.key,
-                        t0.elapsed().as_millis(),
-                        lyric.get_lyrics().len(),
-                    );
-                    return Ok(Some(lyrics));
-                }
-                Ok(_) => debug!("歌词过短(<=4行), 跳过候选 {}", info.key),
-                Err(err) => debug!("歌词解析失败, 跳过候选 {}: {}", info.key, err),
+            if !raw.is_none()
+                && let Ok(lyric) = TryInto::<Lyric>::try_into(raw.clone())
+                && lyric_quality(&lyric, length).is_some()
+            {
+                return Ok(Some(raw));
             }
         }
-
         Ok(None)
     }
 }
@@ -754,12 +893,14 @@ mod tests {
         let anchor = SongInfo {
             title: "メクルメ".into(),
             artist: "篠澤広（CV: 川村玲奈）".into(),
+            album: String::new(),
             length: 100_000,
             key: "a".into(),
         };
         let candidate = SongInfo {
             title: "メクルメ".into(),
             artist: "篠澤広".into(),
+            album: String::new(),
             length: 100_500,
             key: "b".into(),
         };
@@ -768,6 +909,7 @@ mod tests {
         let other = SongInfo {
             title: "別の曲".into(),
             artist: "篠澤広".into(),
+            album: String::new(),
             length: 100_000,
             key: "c".into(),
         };

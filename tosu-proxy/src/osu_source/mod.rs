@@ -15,6 +15,7 @@ pub struct OsuSongInfo {
     pub artist_unicode: String,
     pub title: String,
     pub title_unicode: String,
+    pub source: String,
 }
 
 pub enum OsuState {

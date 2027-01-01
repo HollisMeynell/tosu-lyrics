@@ -3,8 +3,8 @@ use crate::database::{
 };
 use crate::error::{Error, Result};
 use crate::lyric::{
-    Lyric, LyricLine, LyricSource, LyricSourceEnum, NETEASE_LYRIC_SOURCE, QQ_LYRIC_SOURCE,
-    SongInfo, SongInfoKey,
+    Lyric, LyricLine, LyricSource, LyricSourceEnum, MatchQuery, NETEASE_LYRIC_SOURCE,
+    QQ_LYRIC_SOURCE, SongInfo, SongInfoKey,
 };
 use crate::model::shared::LyricTiming;
 use crate::model::websocket::WebSocketMessage;
@@ -101,9 +101,14 @@ pub async fn lyric_service() -> LyricSnapshot {
         .await
 }
 
-pub async fn lyric_candidates() -> Vec<(&'static str, SongInfo)> {
+pub(crate) struct CandidateList {
+    pub query: MatchQuery,
+    pub songs: Vec<(&'static str, SongInfo)>,
+}
+
+pub(crate) async fn lyric_candidates() -> CandidateList {
     LYRIC_SERVICE
-        .call(|service| Box::pin(async move { service.all_candidates().await }))
+        .call(|service| Box::pin(async move { service.candidate_list().await }))
         .await
 }
 
@@ -177,6 +182,7 @@ pub struct LyricService {
     current_lyric_start_time: i32,
     current_lyric_end_time: i32,
     music_cache: HashMap<&'static str, Vec<SongInfo>>,
+    candidate_query: MatchQuery,
     is_song_changed: bool,
 
     generation: u64,
@@ -187,8 +193,7 @@ pub struct LyricService {
 
 struct SearchPlan {
     ident: SongIdent,
-    artist: String,
-    length: u32,
+    query: MatchQuery,
     generation: u64,
 }
 
@@ -208,6 +213,7 @@ impl LyricService {
             current_lyric_start_time: -1,
             current_lyric_end_time: -1,
             music_cache: cache,
+            candidate_query: MatchQuery::default(),
             is_song_changed: true,
             generation: 0,
             now_ident: None,
@@ -305,84 +311,19 @@ impl LyricService {
                 return Ok(());
             };
 
-            let search_start = std::time::Instant::now();
-            let mut results: HashMap<&'static str, Vec<SongInfo>> = HashMap::with_capacity(2);
-            let mut tasks = Self::spawn_sources(&plan.ident.title, &plan.artist);
-            let mut lyric: Option<Lyric> = None;
-            let mut netease_fetch_done = false;
-
-            while let Some(joined) = tasks.join_next().await {
-                let (name, songs) = match joined {
-                    Ok(Some(v)) => v,
-                    Ok(None) => continue,
-                    Err(err) => {
-                        error!("歌词源搜索任务异常: {err}");
-                        continue;
-                    }
-                };
-                results.insert(name, songs);
-                Self::publish_candidates(&plan, results.clone()).await?;
-
-                if name == NETEASE_LYRIC_SOURCE.name() && !netease_fetch_done {
-                    netease_fetch_done = true;
-                    if let Some(songs) = results.get_mut(NETEASE_LYRIC_SOURCE.name()) {
-                        let t0 = std::time::Instant::now();
-                        let hit = NETEASE_LYRIC_SOURCE
-                            .search_lyrics(songs, &plan.ident.title, plan.length, &plan.artist)
-                            .await?;
-                        debug!(
-                            "[perf] (8) NetEase 取词 候选数={} 耗时={}ms 命中={}",
-                            songs.len(),
-                            t0.elapsed().as_millis(),
-                            hit.is_some(),
-                        );
-                        if let Some(l) = hit {
-                            lyric = Some(l.try_into()?);
-                            break;
-                        }
-                    }
-                }
-            }
-
+            let search_start = Instant::now();
+            let results = Self::search_sources(&plan).await;
             debug!(
-                "[perf] (7) 搜索阶段结束(NetEase-first) 总耗时={}ms 候选数 netease={} qq={}",
+                "[perf] (7) 合并搜索完成 耗时={}ms 候选数 netease={} qq={}",
                 search_start.elapsed().as_millis(),
-                results
-                    .get(NETEASE_LYRIC_SOURCE.name())
-                    .map_or(0, |v| v.len()),
-                results.get(QQ_LYRIC_SOURCE.name()).map_or(0, |v| v.len()),
+                results.get(NETEASE_LYRIC_SOURCE.name()).map_or(0, Vec::len),
+                results.get(QQ_LYRIC_SOURCE.name()).map_or(0, Vec::len),
             );
-
-            let fetch_start = std::time::Instant::now();
-            if lyric.is_none() {
-                while let Some(joined) = tasks.join_next().await {
-                    let (name, songs) = match joined {
-                        Ok(Some(v)) => v,
-                        Ok(None) => continue,
-                        Err(err) => {
-                            error!("歌词源搜索任务异常: {err}");
-                            continue;
-                        }
-                    };
-                    results.insert(name, songs);
-                    Self::publish_candidates(&plan, results.clone()).await?;
-                }
-                if let Some(songs) = results.get_mut(QQ_LYRIC_SOURCE.name()) {
-                    let t0 = std::time::Instant::now();
-                    let hit = QQ_LYRIC_SOURCE
-                        .search_lyrics(songs, &plan.ident.title, plan.length, &plan.artist)
-                        .await?;
-                    debug!(
-                        "[perf] (9) QQ 取词 候选数={} 耗时={}ms 命中={}",
-                        songs.len(),
-                        t0.elapsed().as_millis(),
-                        hit.is_some(),
-                    );
-                    if let Some(l) = hit {
-                        lyric = Some(l.try_into()?);
-                    }
-                }
+            if !Self::publish_candidates(&plan, results.clone()).await {
+                return Ok(());
             }
+            let fetch_start = Instant::now();
+            let lyric = Self::fetch_search_lyric(&plan, &results).await;
             debug!(
                 "[perf] (12) 取词阶段结束 耗时={}ms 是否取到歌词={}",
                 fetch_start.elapsed().as_millis(),
@@ -401,39 +342,13 @@ impl LyricService {
 
     async fn fetch_search_lyric(
         plan: &SearchPlan,
-        results: &mut HashMap<&'static str, Vec<SongInfo>>,
-    ) -> Result<Option<Lyric>> {
-        if let Some(songs) = results.get_mut(NETEASE_LYRIC_SOURCE.name()) {
-            let t0 = std::time::Instant::now();
-            let hit = NETEASE_LYRIC_SOURCE
-                .search_lyrics(songs, &plan.ident.title, plan.length, &plan.artist)
-                .await?;
-            debug!(
-                "[perf] (8) NetEase 取词 候选数={} 耗时={}ms 命中={}",
-                songs.len(),
-                t0.elapsed().as_millis(),
-                hit.is_some(),
-            );
-            if let Some(lyric) = hit {
-                return Ok(Some(lyric.try_into()?));
-            }
-        }
-        if let Some(songs) = results.get_mut(QQ_LYRIC_SOURCE.name()) {
-            let t0 = std::time::Instant::now();
-            let hit = QQ_LYRIC_SOURCE
-                .search_lyrics(songs, &plan.ident.title, plan.length, &plan.artist)
-                .await?;
-            debug!(
-                "[perf] (9) QQ 取词 候选数={} 耗时={}ms 命中={}",
-                songs.len(),
-                t0.elapsed().as_millis(),
-                hit.is_some(),
-            );
-            if let Some(lyric) = hit {
-                return Ok(Some(lyric.try_into()?));
-            }
-        }
-        Ok(None)
+        results: &HashMap<&'static str, Vec<SongInfo>>,
+    ) -> Option<Lyric> {
+        let candidates = results
+            .iter()
+            .flat_map(|(&source, songs)| songs.iter().map(move |song| (source, song)));
+        let ranked = plan.query.rank(candidates);
+        plan.query.best_lyric(&ranked).await
     }
 
     async fn begin_song(&mut self, song: OsuSongInfo) -> Result<Option<SearchPlan>> {
@@ -447,10 +362,9 @@ impl LyricService {
 
         let ident = SongIdent::from_song(&song);
         let title = &ident.title;
-        let artist = song.artist_unicode.to_string();
+        let query = MatchQuery::for_song(&song);
         let bid = ident.bid;
         let sid = ident.sid;
-        let length = song.length.max(0) as u32;
 
         self.timing = LyricConfigEntity::get_timing(bid).await?;
         self.now_ident = Some(ident.clone());
@@ -491,21 +405,21 @@ impl LyricService {
 
         Ok(Some(SearchPlan {
             ident,
-            artist,
-            length,
+            query,
             generation,
         }))
     }
 
     async fn search_sources(plan: &SearchPlan) -> HashMap<&'static str, Vec<SongInfo>> {
-        Self::search_raw(&plan.ident.title, &plan.artist).await
+        Self::search_raw(&plan.query).await
     }
 
     async fn publish_candidates(
         plan: &SearchPlan,
         results: HashMap<&'static str, Vec<SongInfo>>,
-    ) -> Result<()> {
+    ) -> bool {
         let ident = plan.ident.clone();
+        let query = plan.query.clone();
         let generation = plan.generation;
         let title = plan.ident.title.clone();
         LYRIC_SERVICE
@@ -516,22 +430,17 @@ impl LyricService {
                             "丢弃过期候选: {} 的代次 {} != 当前 {}",
                             title, generation, svc.generation
                         );
-                        return Ok(());
+                        return false;
                     }
                     match &svc.now_ident {
                         Some(cur) if cur == &ident => {}
                         _ => {
                             debug!("丢弃无主候选: {}", title);
-                            return Ok(());
+                            return false;
                         }
                     }
-                    let cache = &mut svc.music_cache;
-                    for (name, musics) in results {
-                        if let Some(slot) = cache.get_mut(name) {
-                            slot.extend(musics);
-                        }
-                    }
-                    Ok(())
+                    svc.set_candidates(query, results);
+                    true
                 })
             })
             .await
@@ -539,7 +448,7 @@ impl LyricService {
     async fn commit_search(
         &mut self,
         plan: SearchPlan,
-        results: HashMap<&'static str, Vec<SongInfo>>,
+        _results: HashMap<&'static str, Vec<SongInfo>>,
         lyric: Option<Lyric>,
     ) -> Result<()> {
         let generation = plan.generation;
@@ -558,6 +467,9 @@ impl LyricService {
             }
         }
 
+        if self.now_lyric.is_some() {
+            return Ok(());
+        }
         if let Some(lyric) = lyric {
             if let Some(save_key) = self.now_save_cache.as_ref()
                 && let Err(err) = Self::save_lyric(save_key, &lyric).await
@@ -566,8 +478,6 @@ impl LyricService {
             }
             self.now_lyric = Some(Arc::new(lyric));
             self.push_now().await;
-        } else {
-            self.now_lyric = None;
         }
         Ok(())
     }
@@ -812,6 +722,7 @@ impl LyricService {
 
     fn clear_cache(&mut self) {
         self.is_song_changed = true;
+        self.candidate_query = MatchQuery::default();
         for songs in self.music_cache.values_mut() {
             songs.clear();
         }
@@ -1005,110 +916,92 @@ impl LyricService {
         out
     }
 
-    pub async fn search_now(
-        title: String,
-        artist: String,
-    ) -> Result<Vec<(&'static str, SongInfo)>> {
-        let generation = LYRIC_SERVICE
-            .call(|svc| Box::pin(async move { svc.generation() }))
-            .await;
-        let results = Self::search_raw(&title, &artist).await;
+    async fn candidate_list(&self) -> CandidateList {
+        CandidateList {
+            query: self.candidate_query.clone(),
+            songs: self.all_candidates().await,
+        }
+    }
 
+    fn set_candidates(
+        &mut self,
+        query: MatchQuery,
+        mut results: HashMap<&'static str, Vec<SongInfo>>,
+    ) {
+        self.candidate_query = query;
+        for (name, songs) in &mut self.music_cache {
+            *songs = results.remove(*name).unwrap_or_default();
+        }
+    }
+
+    pub(crate) async fn search_now(
+        title: Option<String>,
+        artist: Option<String>,
+    ) -> Result<CandidateList> {
+        let (generation, query) = LYRIC_SERVICE
+            .call(move |svc| {
+                Box::pin(async move {
+                    let current = svc.get_now_song();
+                    let query = match title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                        Some(title) => MatchQuery::new(
+                            title,
+                            artist.as_deref().unwrap_or_default(),
+                            current.map_or(0, |s| s.length.max(0) as u32),
+                        ),
+                        None => MatchQuery::for_song(current.ok_or_else(|| {
+                            Error::Runtime("no_song:当前没有播放中的歌曲, 无法搜索".into())
+                        })?),
+                    };
+                    Ok::<_, Error>((svc.generation(), query))
+                })
+            })
+            .await?;
+        let results = Self::search_raw(&query).await;
         LYRIC_SERVICE
             .call(move |svc| {
                 Box::pin(async move {
                     if !svc.generation_matches(generation) {
                         return Err(Error::Runtime(STALE_REQUEST.into()));
                     }
-                    {
-                        let cache = &mut svc.music_cache;
-                        for (name, musics) in results {
-                            if let Some(slot) = cache.get_mut(name) {
-                                slot.clear();
-                                slot.extend(musics);
-                            }
-                        }
-                    }
-                    Ok(svc.all_candidates().await)
+                    svc.set_candidates(query, results);
+                    Ok(svc.candidate_list().await)
                 })
             })
             .await
     }
 
-    fn spawn_sources(title: &str, artist: &str) -> JoinSet<Option<(&'static str, Vec<SongInfo>)>> {
-        let mut tasks: JoinSet<Option<(&'static str, Vec<SongInfo>)>> = JoinSet::new();
-
-        let (qq_title, qq_artist) = (title.to_string(), artist.to_string());
-        tasks.spawn(async move {
-            let name = QQ_LYRIC_SOURCE.name();
-            let t0 = std::time::Instant::now();
-            match AssertUnwindSafe(QQ_LYRIC_SOURCE.search_all_music(&qq_title, &qq_artist))
-                .catch_unwind()
-                .await
-            {
-                Ok(Ok(songs)) => {
-                    debug!(
-                        "[perf] (2) {} 搜索完成 耗时={}ms 候选={}",
-                        name,
-                        t0.elapsed().as_millis(),
-                        songs.len()
-                    );
-                    Some((name, songs))
+    fn spawn_sources(query: &MatchQuery) -> JoinSet<Option<(&'static str, Vec<SongInfo>)>> {
+        let mut tasks = JoinSet::new();
+        for name in [QQ_LYRIC_SOURCE.name(), NETEASE_LYRIC_SOURCE.name()] {
+            let query = query.clone();
+            tasks.spawn(async move {
+                let source = LyricSourceEnum::get_by_name(name)?;
+                let start = Instant::now();
+                match AssertUnwindSafe(query.search(&source)).catch_unwind().await {
+                    Ok(Ok(songs)) => {
+                        debug!(
+                            "[perf] (2) {name} 搜索完成 耗时={}ms 候选={}",
+                            start.elapsed().as_millis(),
+                            songs.len()
+                        );
+                        Some((name, songs))
+                    }
+                    Ok(Err(err)) => {
+                        debug!("{name} 搜索失败: {err}");
+                        None
+                    }
+                    Err(_) => {
+                        error!("{name} 搜索发生 panic, 忽略该源");
+                        None
+                    }
                 }
-                Ok(Err(err)) => {
-                    debug!(
-                        "[perf] (2) {} 搜索失败 耗时={}ms: {err}",
-                        name,
-                        t0.elapsed().as_millis()
-                    );
-                    None
-                }
-                Err(_) => {
-                    error!("{name} 搜索发生 panic，忽略该源");
-                    None
-                }
-            }
-        });
-
-        let (netease_title, netease_artist) = (title.to_string(), artist.to_string());
-        tasks.spawn(async move {
-            let name = NETEASE_LYRIC_SOURCE.name();
-            let t0 = std::time::Instant::now();
-            match AssertUnwindSafe(
-                NETEASE_LYRIC_SOURCE.search_all_music(&netease_title, &netease_artist),
-            )
-            .catch_unwind()
-            .await
-            {
-                Ok(Ok(songs)) => {
-                    debug!(
-                        "[perf] (2) {} 搜索完成 耗时={}ms 候选={}",
-                        name,
-                        t0.elapsed().as_millis(),
-                        songs.len()
-                    );
-                    Some((name, songs))
-                }
-                Ok(Err(err)) => {
-                    debug!(
-                        "[perf] (2) {} 搜索失败 耗时={}ms: {err}",
-                        name,
-                        t0.elapsed().as_millis()
-                    );
-                    None
-                }
-                Err(_) => {
-                    error!("{name} 搜索发生 panic，忽略该源");
-                    None
-                }
-            }
-        });
-
+            });
+        }
         tasks
     }
 
-    async fn search_raw(title: &str, artist: &str) -> HashMap<&'static str, Vec<SongInfo>> {
-        let mut tasks = Self::spawn_sources(title, artist);
+    async fn search_raw(query: &MatchQuery) -> HashMap<&'static str, Vec<SongInfo>> {
+        let mut tasks = Self::spawn_sources(query);
         let mut out = HashMap::with_capacity(2);
         while let Some(res) = tasks.join_next().await {
             match res {
@@ -1180,8 +1073,7 @@ mod test {
             service.now_ident = Some(SongIdent::from_song(&song(1, 100, "current")));
             let plan = SearchPlan {
                 ident: SongIdent::from_song(&song(2, 200, "other")),
-                artist: String::new(),
-                length: 0,
+                query: MatchQuery::default(),
                 generation: if stale_generation { 1 } else { 0 },
             };
             let results = HashMap::from([(
@@ -1189,6 +1081,7 @@ mod test {
                 vec![SongInfo {
                     title: "stale".into(),
                     artist: String::new(),
+                    album: String::new(),
                     length: 0,
                     key: "stale".into(),
                 }],
@@ -1212,6 +1105,7 @@ mod test {
             .push(SongInfo {
                 title: "candidate".into(),
                 artist: String::new(),
+                album: String::new(),
                 length: 0,
                 key: "candidate".into(),
             });
@@ -1375,6 +1269,7 @@ mod test {
             artist_unicode: "artist".into(),
             title: title.into(),
             title_unicode: title.into(),
+            source: String::new(),
         }
     }
 
