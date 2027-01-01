@@ -71,7 +71,7 @@ dist/、release/          构建/发布产物
 | `tosu-proxy/default.config.json5`                                         | 后端配置示例                                       | 与 `tosu-proxy/src/config.rs` 的字段和默认值同步           |
 | 运行目录 `config.json5`                                                   | 后端实例运行配置                                   | 属于实例数据，勿用构建产物覆盖                             |
 | `justfile`                                                                | 格式化、检查、构建、资源组装、打包                 | 核对删除范围、资源路径和发布文件名                         |
-| `.github/workflows/release.yaml`                                          | `master` 构建预热缓存，`v*` 标签发布 Linux/Windows | 分支构建只打包，标签构建才创建 Release                     |
+| `.github/workflows/release.yaml`                                          | 仅推送 `v*` 标签时构建并发布 Linux/Windows 版本    | 普通分支推送和删除标签不占用构建 Runner                    |
 | `.github/workflows/release-test.yml`                                      | 手动测试发布                                       | 使用 `just package ./release`，与正式发布统一打包入口      |
 | `.github/dependabot.yml`                                                  | npm/Cargo 每日依赖更新                             | 升级后仍需本地检查与兼容验证                               |
 | `.vscode/settings.json`                                                   | cSpell 自定义词表                                  | 当前未配置自动格式化                                       |
