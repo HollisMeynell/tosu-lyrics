@@ -7,14 +7,15 @@
 
 | 方法           | 路径                               | 说明                                                                                                      |
 | -------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| GET            | `/api/status`                      | 当前歌曲、歌词状态、生效偏移、是否被屏蔽                                                                  |
-| GET            | `/api/lyrics/current`              | 当前歌词 + 身份 + 偏移 + 来源绑定 + `lyricState`                                                          |
+| GET            | `/api/status`                      | 当前歌曲, 歌词状态, 生效偏移和倍速, 是否被屏蔽                                                             |
+| GET            | `/api/lyrics/current`              | 当前歌词 + 身份 + 偏移 + 倍速 + 来源绑定 + `lyricState`                                                   |
 | GET            | `/api/lyrics/search-results`       | 已有候选（每项带自己的 `source` / `key`）                                                                 |
 | POST           | `/api/lyrics/search`               | 主动搜索（空 body = 按当前歌曲）                                                                          |
 | GET            | `/api/lyrics/preview?source=&key=` | 预览候选，**不改变播放**                                                                                  |
 | POST           | `/api/lyrics/translation-check`    | 批量检查候选歌词状态（`hasLyric` / `hasTranslation`，一次最多 60 项）                                     |
 | PUT / DELETE   | `/api/lyrics/source`               | 应用来源绑定 / 恢复自动匹配                                                                               |
-| PUT            | `/api/lyrics/offset`               | 设置偏移（毫秒）                                                                                          |
+| PUT            | `/api/lyrics/offset`               | 设置当前谱面的歌词偏移 (整数毫秒)                                                                          |
+| PUT            | `/api/lyrics/speed`                | 设置当前谱面的歌词倍速 (0.25~4, 默认 1)                                                                    |
 | POST           | `/api/lyrics/upload`               | 上传 LRC（multipart），绑定到发起时歌曲的 `sid`                                                           |
 | POST           | `/api/display/clear`               | 清空所有展示端（持续清屏，直到换歌 / 换源 / 上传）                                                        |
 | GET / PATCH    | `/api/settings`                    | 展示设置 (颜色 / 字号 / 字体 / 字形 / 对齐 / 翻译优先 / 副歌词 / 行数 / 阴影 / 动画) |
@@ -36,6 +37,12 @@
 | POST           | `/api/font/upload`                 | 上传字体（multipart）                                                                                     |
 | GET            | `/api/font/{name}`                 | 按名称下载字体                                                                                            |
 | GET            | `/api/server/addresses`            | 本机可访问地址列表（`host` / `port` / `addresses`，首位 `preferred` 为推荐局域网地址）                    |
+
+## 单曲歌词校准
+
+`PUT /api/lyrics/speed` 接收 `{"bid":123,"speed":1.1}`, `PUT /api/lyrics/offset` 接收 `{"bid":123,"offset":200}`. 两者只修改各自的字段, 成功时返回 `{"ok":true,"offset":200,"speed":1.1}`. `bid` 可省略, 控制台会传入以防切歌误写. 参数无效返回 400, 无歌曲或谱面已切换返回 409, 写入失败不改变播放状态.
+
+`/api/status` 和 `/api/lyrics/current` 均返回顶层 `offset` 和 `speed`. 歌词行的 `time` 保留原始毫秒数, 在音频中的起点为 `round(time / speed) - offset`. 正偏移使歌词提前. HTTP 和 WS 的 `nextTime`, WS 的 `elapsedTime` 和 `durationMs` 已换算为音频时间, 客户端不再缩放.
 
 ## 歌词动画设置
 

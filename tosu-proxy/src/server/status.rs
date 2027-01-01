@@ -44,7 +44,7 @@ async fn get_status(res: &mut Response) {
             length: s.length,
         }),
         lyric,
-        offset: service.get_offset(),
+        timing: service.timing,
         blocked,
     }));
 }
@@ -79,7 +79,7 @@ async fn get_current_lyric(res: &mut Response) {
             artist: song.artist_unicode.clone(),
             length: song.length,
         },
-        offset: service.get_offset(),
+        timing: service.timing,
         current: frame.map(|f| f.current).unwrap_or(-1),
         next_time: frame.map(|f| f.next_time).unwrap_or(-1),
         lyric: lines.iter().map(LyricLineDto::from).collect(),

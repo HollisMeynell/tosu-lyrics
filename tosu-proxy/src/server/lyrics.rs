@@ -2,20 +2,20 @@ use crate::config::{
     CONFIG_ENDPOINT_LYRICS, CONFIG_ENDPOINT_LYRICS_CURRENT, CONFIG_ENDPOINT_LYRICS_OFFSET,
     CONFIG_ENDPOINT_LYRICS_PREVIEW, CONFIG_ENDPOINT_LYRICS_SEARCH,
     CONFIG_ENDPOINT_LYRICS_SEARCH_RESULTS, CONFIG_ENDPOINT_LYRICS_SOURCE,
-    CONFIG_ENDPOINT_LYRICS_TRANSLATION_CHECK, CONFIG_ENDPOINT_LYRICS_UPLOAD,
+    CONFIG_ENDPOINT_LYRICS_SPEED, CONFIG_ENDPOINT_LYRICS_TRANSLATION_CHECK,
+    CONFIG_ENDPOINT_LYRICS_UPLOAD,
 };
 use crate::error::Error;
 use crate::model::http::lyrics::{
-    CurrentLyricResponse, DeleteSourceResponse, LyricLineDto, OffsetResponse, PreviewResponse,
-    PutSourceResponse, SearchResultsResponse, SongDto, TranslationCheckItem,
-    TranslationCheckResponse,
+    CurrentLyricResponse, DeleteSourceResponse, LyricLineDto, PreviewResponse, PutSourceResponse,
+    SearchResultsResponse, SongDto, TimingResponse, TranslationCheckItem, TranslationCheckResponse,
 };
 use crate::server::response::{
     CODE_INVALID_PARAM, CODE_NO_LYRIC, CODE_NO_SONG, CODE_SONG_CHANGED, CODE_SOURCE_FAILED,
     render_error, render_service_error,
 };
-use crate::service::STALE_REQUEST;
 use crate::service::lyric_content_service as content;
+use crate::service::{STALE_REQUEST, TimingChange};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::Deserialize;
@@ -72,7 +72,7 @@ async fn get_current(res: &mut Response) {
         let frame = service.current_frame();
         CurrentLyricResponse {
             song: SongDto::from(song),
-            offset: service.get_offset(),
+            timing: service.timing,
             current: frame.map(|f| f.current).unwrap_or(-1),
             next_time: frame.map(|f| f.next_time).unwrap_or(-1),
             lyric: lines.unwrap_or_default(),
@@ -193,23 +193,37 @@ async fn delete_source(res: &mut Response) {
 
 #[derive(Debug, Deserialize)]
 struct OffsetBody {
+    bid: Option<i32>,
     offset: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpeedBody {
+    bid: Option<i32>,
+    speed: f64,
+}
+
+async fn apply_timing(res: &mut Response, bid: Option<i32>, change: TimingChange) {
+    match content::set_timing(bid, change).await {
+        Ok(timing) => res.render(Json(TimingResponse { ok: true, timing })),
+        Err(err) => render_content_error(res, err),
+    }
 }
 
 #[handler]
 async fn put_offset(req: &mut Request, res: &mut Response) {
-    let body = match parse_body::<OffsetBody>(req).await {
-        Ok(body) => body,
-        Err(message) => {
-            render_error(res, StatusCode::BAD_REQUEST, CODE_INVALID_PARAM, message);
-            return;
-        }
-    };
-    let effective = content::set_offset(body.offset).await;
-    res.render(Json(OffsetResponse {
-        ok: true,
-        offset: effective,
-    }));
+    match parse_body::<OffsetBody>(req).await {
+        Ok(body) => apply_timing(res, body.bid, TimingChange::Offset(body.offset)).await,
+        Err(message) => render_error(res, StatusCode::BAD_REQUEST, CODE_INVALID_PARAM, message),
+    }
+}
+
+#[handler]
+async fn put_speed(req: &mut Request, res: &mut Response) {
+    match parse_body::<SpeedBody>(req).await {
+        Ok(body) => apply_timing(res, body.bid, TimingChange::Speed(body.speed)).await,
+        Err(message) => render_error(res, StatusCode::BAD_REQUEST, CODE_INVALID_PARAM, message),
+    }
 }
 
 #[handler]
@@ -270,6 +284,7 @@ pub fn get_lyrics_route() -> Router {
                 .delete(delete_source),
         )
         .push(Router::with_path(CONFIG_ENDPOINT_LYRICS_OFFSET).put(put_offset))
+        .push(Router::with_path(CONFIG_ENDPOINT_LYRICS_SPEED).put(put_speed))
         .push(
             Router::with_path(CONFIG_ENDPOINT_LYRICS_UPLOAD)
                 .post(crate::server::lyric::upload_lyric),

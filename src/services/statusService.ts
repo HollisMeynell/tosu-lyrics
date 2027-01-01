@@ -1,5 +1,6 @@
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
+import type { LyricTiming } from "@/types/lyricTypes";
 
 export interface CurrentSong {
     bid: number;
@@ -20,10 +21,9 @@ export interface LyricState {
     nextTime: number;
 }
 
-export interface StatusDto {
+export interface StatusDto extends LyricTiming {
     song: CurrentSong | null;
     lyric: LyricState;
-    offset: number;
 }
 
 const STATUS_URL = `${BACKEND_API_BASE}/status`;

@@ -1,8 +1,9 @@
 use crate::database::LyricBindingEntity;
 use crate::error::{Error, Result};
 use crate::lyric::{Lyric, LyricLine, LyricSource, LyricSourceEnum, SongInfo};
-use crate::service::LYRIC_SERVICE;
+use crate::model::shared::LyricTiming;
 use crate::service::lyric_service::{LyricService, STALE_REQUEST, SongIdent, lyric_service};
+use crate::service::{LYRIC_SERVICE, TimingChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -258,14 +259,9 @@ pub async fn clear_source() -> Result<bool> {
     Ok(removed)
 }
 
-pub async fn set_offset(offset: i32) -> i32 {
+pub async fn set_timing(bid: Option<i32>, change: TimingChange) -> Result<LyricTiming> {
     LYRIC_SERVICE
-        .call(move |svc| {
-            Box::pin(async move {
-                svc.set_offset(offset).await;
-                svc.get_offset()
-            })
-        })
+        .call(move |svc| Box::pin(svc.set_timing(bid, change)))
         .await
 }
 

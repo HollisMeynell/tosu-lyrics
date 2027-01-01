@@ -1,5 +1,6 @@
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
+import type { LyricTiming } from "@/types/lyricTypes";
 
 export interface LyricLineDto {
     time: number;
@@ -21,9 +22,8 @@ export interface SourceBinding {
     key: string;
 }
 
-export interface CurrentLyricDto {
+export interface CurrentLyricDto extends LyricTiming {
     song: SongDto;
-    offset: number;
     current: number;
     nextTime: number;
     lyric: LyricLineDto[] | null;
@@ -132,15 +132,18 @@ export async function clearSource(): Promise<void> {
     );
 }
 
-export async function setOffset(offset: number): Promise<number> {
-    const body = await jsonOrThrow<{ offset: number }>(
-        await fetch(`${LYRICS_URL}/offset`, {
+export async function setLyricTiming(
+    bid: number,
+    field: keyof LyricTiming,
+    value: number
+): Promise<LyricTiming> {
+    return jsonOrThrow<LyricTiming>(
+        await fetch(`${LYRICS_URL}/${field}`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ offset }),
+            body: JSON.stringify({ bid, [field]: value }),
         })
     );
-    return body.offset;
 }
 
 export async function checkTranslations(

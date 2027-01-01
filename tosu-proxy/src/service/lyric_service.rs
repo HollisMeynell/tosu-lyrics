@@ -6,6 +6,7 @@ use crate::lyric::{
     Lyric, LyricLine, LyricSource, LyricSourceEnum, NETEASE_LYRIC_SOURCE, QQ_LYRIC_SOURCE,
     SongInfo, SongInfoKey,
 };
+use crate::model::shared::LyricTiming;
 use crate::model::websocket::WebSocketMessage;
 use crate::model::websocket::lyric::{LyricLinePayload, LyricPayload, SequenceType};
 use crate::model::websocket::setting::SettingPayload;
@@ -69,7 +70,7 @@ pub static LYRIC_SERVICE: LazyLock<LyricServiceHandle> = LazyLock::new(LyricServ
 pub struct LyricSnapshot {
     song: Option<OsuSongInfo>,
     lyric: Option<Arc<Lyric>>,
-    offset: i32,
+    pub timing: LyricTiming,
     frame: Option<FrameTime>,
 }
 
@@ -79,9 +80,6 @@ impl LyricSnapshot {
     }
     pub fn get_now_all_lyrics(&self) -> Option<&[LyricLine]> {
         self.lyric.as_ref().map(|lyric| lyric.get_lyrics())
-    }
-    pub fn get_offset(&self) -> i32 {
-        self.offset
     }
     pub fn current_frame(&self) -> Option<FrameTime> {
         self.frame
@@ -95,7 +93,7 @@ pub async fn lyric_service() -> LyricSnapshot {
                 LyricSnapshot {
                     song: service.now_save_cache.clone(),
                     lyric: service.now_lyric.clone(),
-                    offset: service.offset,
+                    timing: service.timing,
                     frame: service.current_frame(),
                 }
             })
@@ -130,9 +128,9 @@ pub const STALE_REQUEST: &str = "stale_request";
 
 const BEFORE_FIRST_LINE: i32 = i32::MIN;
 
-#[inline]
-fn to_ms(seconds: f32) -> i32 {
-    (seconds * 1000f32) as i32
+pub enum TimingChange {
+    Offset(i32),
+    Speed(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,11 +142,35 @@ pub struct FrameTime {
     in_line: bool,
 }
 
+impl LyricTiming {
+    fn frame_at(self, lyric: &Lyric, now: i32) -> FrameTime {
+        // 在音频时间轴上定位, 让偏移和动画时长始终以实际播放毫秒计.
+        let start = |line: &LyricLine| {
+            let ms = f64::from((line.time * 1000.0).round());
+            ((ms / self.speed).round() as i32).saturating_sub(self.offset)
+        };
+        let lines = lyric.get_lyrics();
+        let next = lines.partition_point(|line| start(line) <= now);
+        let next_start = lines.get(next).map(start);
+        FrameTime {
+            current: next.saturating_sub(1) as i32,
+            next_time: next_start.map_or(-1, |time| time.saturating_sub(now)),
+            window_start: if next == 0 {
+                BEFORE_FIRST_LINE
+            } else {
+                start(&lines[next - 1])
+            },
+            window_end: next_start.unwrap_or(i32::MAX),
+            in_line: next > 0,
+        }
+    }
+}
+
 pub struct LyricService {
     now_index: usize,
     now_lyric: Option<Arc<Lyric>>,
     now_save_cache: Option<OsuSongInfo>,
-    offset: i32,
+    timing: LyricTiming,
     now_time: i32,
     clock_anchor: (i32, Instant),
     paused: bool,
@@ -179,7 +201,7 @@ impl LyricService {
             now_index: 0,
             now_lyric: None,
             now_save_cache: None,
-            offset: 0,
+            timing: LyricTiming::default(),
             now_time: 0,
             clock_anchor: (0, Instant::now()),
             paused: false,
@@ -215,7 +237,7 @@ impl LyricService {
             song.bid, song.sid, song.length, self.generation, song.title, song.artist,
         );
         self.cancel_pending_song();
-        self.clear_state();
+        self.clear_song();
         self.invalidate_async();
         Self::broadcast_clear().await;
         Self::broadcast_loading(true).await;
@@ -430,10 +452,9 @@ impl LyricService {
         let sid = ident.sid;
         let length = song.length.max(0) as u32;
 
+        self.timing = LyricConfigEntity::get_timing(bid).await?;
         self.now_ident = Some(ident.clone());
         self.now_save_cache = Some(song);
-
-        self.offset = LyricConfigEntity::get_offset(bid).await?;
 
         let blocked = crate::service::block_service::blocked_rule(bid, sid, title)
             .await
@@ -638,8 +659,7 @@ impl LyricService {
         if lyric.get_lyrics().is_empty() {
             return None;
         }
-        let t = self.now_time.saturating_add(self.offset);
-        Some(Self::frame_at(lyric, t))
+        Some(self.timing.frame_at(lyric, self.now_time))
     }
 
     pub fn get_now_song(&self) -> Option<&OsuSongInfo> {
@@ -654,12 +674,17 @@ impl LyricService {
         Self::broadcast_loading(false).await;
     }
 
-    pub async fn song_clean(&mut self) {
-        self.cancel_pending_song();
-        self.generation = self.generation.wrapping_add(1);
+    fn clear_song(&mut self) {
         self.clear_state();
         self.now_save_cache = None;
         self.now_ident = None;
+        self.timing = LyricTiming::default();
+    }
+
+    pub async fn song_clean(&mut self) {
+        self.cancel_pending_song();
+        self.generation = self.generation.wrapping_add(1);
+        self.clear_song();
         Self::broadcast_clear().await;
         Self::broadcast_loading(false).await;
     }
@@ -677,47 +702,6 @@ impl LyricService {
         ALL_SESSIONS
             .send_to_all_client(Into::<WebSocketMessage>::into(message).into())
             .await;
-    }
-
-    fn frame_at(lyric: &Lyric, t: i32) -> FrameTime {
-        let t_sec = t as f32 / 1000f32;
-        match lyric.find_line(t_sec) {
-            Some((index, line)) => {
-                let line_start = to_ms(line.time);
-                match lyric.get_line_by_index(index + 1) {
-                    Some(next) => {
-                        let next_start = to_ms(next.time);
-                        FrameTime {
-                            current: index as i32,
-                            next_time: next_start.saturating_sub(t),
-                            window_start: line_start,
-                            window_end: next_start,
-                            in_line: true,
-                        }
-                    }
-                    None => FrameTime {
-                        current: index as i32,
-                        next_time: -1,
-                        window_start: line_start,
-                        window_end: i32::MAX,
-                        in_line: true,
-                    },
-                }
-            }
-            None => {
-                let first_start = lyric
-                    .get_line_by_index(0)
-                    .map(|l| to_ms(l.time))
-                    .unwrap_or(0);
-                FrameTime {
-                    current: 0,
-                    next_time: first_start.saturating_sub(t),
-                    window_start: BEFORE_FIRST_LINE,
-                    window_end: first_start,
-                    in_line: false,
-                }
-            }
-        }
     }
 
     fn apply_frame(&mut self, frame: &FrameTime) {
@@ -747,11 +731,7 @@ impl LyricService {
             self.now_save_cache
                 .as_ref()
                 .filter(|song| song.length > 0)
-                .map(|song| {
-                    song.length
-                        .saturating_add(self.offset)
-                        .saturating_sub(frame.window_start)
-                })
+                .map(|song| song.length.saturating_sub(frame.window_start))
                 .filter(|&duration| duration > 0)
         };
         LyricPayload {
@@ -760,10 +740,7 @@ impl LyricService {
             next_time: frame.next_time,
             duration_ms,
             elapsed_time: if frame.in_line {
-                self.now_time
-                    .saturating_add(self.offset)
-                    .saturating_sub(frame.window_start)
-                    .max(0)
+                self.now_time.saturating_sub(frame.window_start).max(0)
             } else {
                 -1
             },
@@ -799,13 +776,15 @@ impl LyricService {
         let paused = self.now_time == previous_time && (self.paused || drift <= -200);
         let resync = paused != self.paused || (!paused && drift.abs() >= 200);
         self.paused = paused;
-        let t = self.now_time.saturating_add(self.offset);
 
-        if !resync && t >= self.current_lyric_start_time && t < self.current_lyric_end_time {
+        if !resync
+            && self.now_time >= self.current_lyric_start_time
+            && self.now_time < self.current_lyric_end_time
+        {
             return Ok(());
         }
 
-        let frame = Self::frame_at(lyric, t);
+        let frame = self.timing.frame_at(lyric, self.now_time);
         let prev_index = self.now_index;
         let target_index = if frame.in_line {
             frame.current as usize
@@ -950,25 +929,32 @@ impl LyricService {
         Ok(())
     }
 
-    pub async fn set_offset(&mut self, offset: i32) {
-        self.offset = offset;
-        self.current_lyric_start_time = -1;
-        self.current_lyric_end_time = -1;
-
-        if let Some(key) = self.now_save_cache.as_ref() {
-            let bid = key.bid as i32;
-            let sid = key.sid as i32;
-            let title = &key.title_unicode;
-            if let Err(err) = LyricConfigEntity::save_offset(bid, sid, title, offset).await {
-                error!("保存偏移失败: {err}");
+    pub async fn set_timing(
+        &mut self,
+        bid: Option<i32>,
+        change: TimingChange,
+    ) -> Result<LyricTiming> {
+        let Some(song) = &self.now_ident else {
+            return Err("no_song:当前没有播放中的歌曲".into());
+        };
+        if bid.is_some_and(|bid| bid != song.bid) {
+            return Err(STALE_REQUEST.into());
+        }
+        let mut timing = self.timing;
+        match change {
+            TimingChange::Offset(offset) => timing.offset = offset,
+            TimingChange::Speed(speed) => {
+                if !(0.25..=4.0).contains(&speed) {
+                    return Err("歌词倍速应在 0.25 到 4 之间".into());
+                }
+                timing.speed = speed;
             }
         }
 
+        LyricConfigEntity::save_timing(song.bid, song.sid, &song.title, timing).await?;
+        self.timing = timing;
         self.push_now().await;
-    }
-
-    pub fn get_offset(&self) -> i32 {
-        self.offset
+        Ok(timing)
     }
 
     async fn save_lyric(this: &OsuSongInfo, lyric: &Lyric) -> Result<()> {
@@ -1257,7 +1243,7 @@ mod test {
     #[test]
     fn before_first_line() {
         let lyric = lyric_3();
-        let f = LyricService::frame_at(&lyric, 500);
+        let f = LyricTiming::default().frame_at(&lyric, 500);
         assert_eq!(f.current, 0);
         assert!(!f.in_line, "首行之前不应锁定下标");
         assert_eq!(f.next_time, 500, "next_time 应为距离首行的剩余时长");
@@ -1268,7 +1254,7 @@ mod test {
     #[test]
     fn before_first_line_window_does_not_swallow_first_line() {
         let lyric = lyric_3();
-        let before = LyricService::frame_at(&lyric, 500);
+        let before = LyricTiming::default().frame_at(&lyric, 500);
         assert!(in_window(&before, 500));
         assert!(
             !in_window(&before, 1000),
@@ -1284,7 +1270,7 @@ mod test {
 
         let before = {
             let lyric = service.now_lyric.as_ref().unwrap();
-            LyricService::frame_at(lyric, 500)
+            LyricTiming::default().frame_at(lyric, 500)
         };
         service.apply_frame(&before);
         assert_eq!(service.now_index, usize::MAX);
@@ -1292,7 +1278,7 @@ mod test {
 
         let at_first = {
             let lyric = service.now_lyric.as_ref().unwrap();
-            LyricService::frame_at(lyric, 1000)
+            LyricTiming::default().frame_at(lyric, 1000)
         };
         assert_eq!(at_first.current, 0);
         assert_eq!(at_first.next_time, 2000);
@@ -1306,11 +1292,11 @@ mod test {
     #[test]
     fn next_time_is_remaining_ms() {
         let lyric = lyric_3();
-        let on_start = LyricService::frame_at(&lyric, 1000);
+        let on_start = LyricTiming::default().frame_at(&lyric, 1000);
         assert_eq!(on_start.current, 0);
         assert_eq!(on_start.next_time, 2000);
 
-        let mid_line = LyricService::frame_at(&lyric, 2200);
+        let mid_line = LyricTiming::default().frame_at(&lyric, 2200);
         assert_eq!(mid_line.current, 0);
         assert_eq!(mid_line.next_time, 800, "行中应返回剩余时长");
     }
@@ -1318,14 +1304,14 @@ mod test {
     #[test]
     fn window_boundary_is_half_open() {
         let lyric = lyric_3();
-        let prev = LyricService::frame_at(&lyric, 2999);
+        let prev = LyricTiming::default().frame_at(&lyric, 2999);
         assert_eq!(prev.current, 0);
         assert!(
             !in_window(&prev, 3000),
             "t == window_end 必须离开窗口, 否则边界会被吞掉"
         );
 
-        let at_boundary = LyricService::frame_at(&lyric, 3000);
+        let at_boundary = LyricTiming::default().frame_at(&lyric, 3000);
         assert_eq!(at_boundary.current, 1);
     }
 
@@ -1333,11 +1319,11 @@ mod test {
     fn seek_forward_backward_and_last_line() {
         let lyric = lyric_3();
 
-        let back = LyricService::frame_at(&lyric, 1500);
+        let back = LyricTiming::default().frame_at(&lyric, 1500);
         assert_eq!(back.current, 0);
         assert_eq!(back.next_time, 1500);
 
-        let last = LyricService::frame_at(&lyric, 6000);
+        let last = LyricTiming::default().frame_at(&lyric, 6000);
         assert_eq!(last.current, 2);
         assert_eq!(last.next_time, -1);
         assert_eq!(last.window_end, i32::MAX);
@@ -1348,7 +1334,7 @@ mod test {
     fn clear_state_invalidates_window() {
         let mut service = LyricService::new();
         service.now_lyric = Some(Arc::new(lyric_3()));
-        let f = LyricService::frame_at(service.now_lyric.as_ref().unwrap(), 3000);
+        let f = LyricTiming::default().frame_at(service.now_lyric.as_ref().unwrap(), 3000);
         service.apply_frame(&f);
 
         service.clear_state();
@@ -1374,7 +1360,7 @@ mod test {
     #[test]
     fn refresh_uses_latest_progress() {
         let lyric = lyric_3();
-        let f = LyricService::frame_at(&lyric, 3200);
+        let f = LyricTiming::default().frame_at(&lyric, 3200);
         assert_eq!(f.current, 1);
         assert_eq!(f.next_time, 1800);
     }

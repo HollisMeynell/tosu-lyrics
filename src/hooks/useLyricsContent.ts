@@ -11,8 +11,9 @@ import {
     fetchCandidates,
     previewCandidate,
     searchLyrics,
-    setOffset as setOffsetApi,
+    setLyricTiming,
 } from "@/services/lyricsContentService";
+import type { LyricTiming } from "@/types/lyricTypes";
 import { ApiError } from "@/services/settingsService";
 import { clearDisplay } from "@/services/statusService";
 import { deleteCurrentCache } from "@/services/cacheService";
@@ -89,24 +90,31 @@ export function createLyricsContentController() {
     const candidateId = (c: { source: string; key: string }) =>
         `${c.source}|${c.key}`;
 
+    let currentGeneration = 0;
     const loadCurrent = async () => {
+        const generation = ++currentGeneration;
         setLoading(true);
         setError(null);
         try {
-            setCurrent(await fetchCurrentLyric());
+            const result = await fetchCurrentLyric();
+            if (generation !== currentGeneration) return false;
+            if (current()?.song.bid !== result.song.bid) setNotice(null);
+            setCurrent(result);
             setNoSong(false);
             return true;
         } catch (err) {
+            if (generation !== currentGeneration) return false;
             // "没有播放中的歌曲"是正常状态，不是错误
             if (err instanceof ApiError && err.code === "no_song") {
                 setCurrent(null);
+                setNotice(null);
                 setNoSong(true);
                 return true;
             }
             setError(message(err));
             return false;
         } finally {
-            setLoading(false);
+            if (generation === currentGeneration) setLoading(false);
         }
     };
 
@@ -455,17 +463,24 @@ export function createLyricsContentController() {
         }
     };
 
-    const updateOffset = async (offset: number) => {
+    const updateTiming = async (field: keyof LyricTiming, value: number) => {
+        const bid = current()?.song.bid;
+        if (bid == null || saving()) return false;
         setSaving(true);
         setError(null);
+        setNotice(null);
         try {
-            const effective = await setOffsetApi(offset);
-            setCurrent((prev) =>
-                prev ? { ...prev, offset: effective } : prev
+            const { offset, speed } = await setLyricTiming(bid, field, value);
+            if (current()?.song.bid !== bid) return false;
+            setCurrent((prev) => (prev ? { ...prev, offset, speed } : prev));
+            setNotice(
+                field === "speed"
+                    ? `歌词倍速已设为 ${speed}x`
+                    : `偏移已设为 ${offset} 毫秒`
             );
-            setNotice(`偏移已设为 ${effective} 毫秒`);
             return true;
         } catch (err) {
+            if (current()?.song.bid !== bid) return false;
             setError(message(err));
             return false;
         } finally {
@@ -503,7 +518,7 @@ export function createLyricsContentController() {
         clearPreview,
         apply,
         revertToAuto,
-        updateOffset,
+        updateTiming,
         clear,
         clearError: () => setError(null),
         clearNotice: () => setNotice(null),

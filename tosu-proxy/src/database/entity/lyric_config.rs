@@ -1,8 +1,9 @@
 use crate::database::database;
+use crate::model::shared::LyricTiming;
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::OnConflict;
 
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "lyric_config")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
@@ -14,6 +15,7 @@ pub struct Model {
     // 兼容旧库；黑名单迁移后不再参与匹配。
     pub disable: bool,
     pub offset: i32,
+    pub speed: f64,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -22,21 +24,24 @@ pub enum Relation {}
 impl ActiveModelBehavior for ActiveModel {}
 
 impl Entity {
-    pub async fn get_offset(bid: i32) -> crate::error::Result<i32> {
+    pub async fn get_timing(bid: i32) -> crate::error::Result<LyricTiming> {
         Ok(Self::find_by_id(bid)
             .one(database())
             .await?
-            .map(|m| m.offset)
-            .unwrap_or(0))
+            .map(|m| LyricTiming {
+                offset: m.offset,
+                speed: m.speed,
+            })
+            .unwrap_or_default())
     }
 
-    pub async fn save_offset(
+    pub async fn save_timing(
         bid: i32,
         sid: i32,
         title: &str,
-        offset: i32,
+        timing: LyricTiming,
     ) -> crate::error::Result<()> {
-        if offset == 0 {
+        if timing == LyricTiming::default() {
             return Self::delete_by_bid(bid).await;
         }
 
@@ -45,14 +50,16 @@ impl Entity {
             sid,
             title: title.to_string(),
             disable: false,
-            offset,
+            offset: timing.offset,
+            speed: timing.speed,
         });
 
         let mut on_conflict = OnConflict::column(Column::Bid);
         on_conflict
             .update_column(Column::Sid)
             .update_column(Column::Title)
-            .update_column(Column::Offset);
+            .update_column(Column::Offset)
+            .update_column(Column::Speed);
 
         Self::insert(model)
             .on_conflict(on_conflict)
@@ -98,6 +105,7 @@ impl Entity {
         use sea_orm::{ColumnTrait, QueryFilter};
         let result = Self::delete_many()
             .filter(Column::Offset.eq(0))
+            .filter(Column::Speed.eq(1.0))
             .filter(Column::Disable.eq(false))
             .exec(database())
             .await?;

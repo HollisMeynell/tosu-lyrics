@@ -13,6 +13,7 @@ import { createLyricsContentController } from "@/hooks/useLyricsContent";
 import { cursor, lineTiming } from "@/stores/lyricStore";
 import { elapsedMs } from "@/utils/lyricScroll";
 import { LyricLineDto } from "@/services/lyricsContentService";
+import type { LyricTiming } from "@/types/lyricTypes";
 
 const stateHint = (state: string | undefined, blocked: boolean) => {
     if (blocked || state === "blocked") return "这首歌已被拉黑，不会显示歌词";
@@ -48,6 +49,8 @@ const formatTime = (milliseconds: number): string => {
 };
 
 const MS_PER_PX = 10;
+const timingInputClass =
+    "max-md:flex-1 min-w-0 w-24 px-2 py-1 min-h-11 text-base tabular-nums border rounded-md";
 
 const CurrentLyrics: Component<{
     controller: ReturnType<typeof createLyricsContentController>;
@@ -75,6 +78,10 @@ const CurrentLyrics: Component<{
     const noSong = () => c.noSong();
 
     const offsetShown = () => draggingMs() ?? c.current()?.offset ?? 0;
+    const playbackTime = (line: LyricLineDto, offset = offsetShown()) =>
+        isPreviewing()
+            ? line.time
+            : Math.round(line.time / (c.current()?.speed ?? 1)) - offset;
     const [remaining, setRemaining] = createSignal(0);
 
     createEffect(() => {
@@ -105,26 +112,42 @@ const CurrentLyrics: Component<{
         }
     };
 
-    const applyOffset = async (value: string) => {
-        const parsed = Number.parseInt(value, 10);
-        if (Number.isNaN(parsed)) {
-            c.setError("偏移请填整数（单位毫秒）");
+    const applyTiming = async (
+        field: keyof LyricTiming,
+        input: HTMLInputElement
+    ) => {
+        c.clearNotice();
+        const value = input.valueAsNumber;
+        if (field === "offset" && !Number.isInteger(value)) {
+            c.setError("偏移请填整数 (毫秒)");
+        } else if (field === "speed" && !(value >= 0.25 && value <= 4)) {
+            c.setError("歌词倍速应在 0.25 到 4 之间");
+        } else if (await c.updateTiming(field, value)) {
             return;
         }
-        await c.updateOffset(parsed);
+        input.value = String(c.current()?.[field] ?? "");
     };
 
     // 拖动调整 offset：往下拖 = 希望歌词晚一点出现 = offset 变小
     let dragStartY = 0;
     let dragStartOffset = 0;
+    let dragBid: number | undefined;
     let dragging = false;
 
+    createEffect(() => {
+        if (c.current()?.song.bid !== dragBid) {
+            dragging = false;
+            setDraggingMs(null);
+        }
+    });
+
     const onDragStart = (e: PointerEvent) => {
-        if (noSong()) return;
+        if (noSong() || c.saving()) return;
         if (e.button !== 0) return;
         const target = e.currentTarget as HTMLElement;
         target.setPointerCapture(e.pointerId);
         dragging = true;
+        dragBid = c.current()?.song.bid;
         dragStartY = e.clientY;
         dragStartOffset = c.current()?.offset ?? 0;
         setDraggingMs(dragStartOffset);
@@ -148,12 +171,8 @@ const CurrentLyrics: Component<{
         const pending = draggingMs();
         setDraggingMs(null);
         if (pending === null || e.type === "pointercancel") return;
-        if (pending === (c.current()?.offset ?? 0)) return;
-        if (await c.updateOffset(pending)) {
-            // 偏移已在后端生效，但 current 行号还是拖动前那一份；刷新一次，
-            // 让高亮/滚动停在"最终偏移对应的位置"，而不是跳回旧行。
-            await c.loadCurrent();
-        }
+        if (pending === c.current()?.offset) return;
+        await c.updateTiming("offset", pending);
     };
 
     const activeIndex = createMemo(() => {
@@ -163,14 +182,12 @@ const CurrentLyrics: Component<{
         const rows = lines();
         if (live < 0 || live >= rows.length) return live;
         const timing = lineTiming();
-        const previewTime =
-            rows[live].time +
-            (timing ? elapsedMs(timing) : 0) +
-            draggingOffset -
-            (c.current()?.offset ?? 0);
+        const now =
+            playbackTime(rows[live], c.current()?.offset ?? 0) +
+            (timing ? elapsedMs(timing) : 0);
         let found = 0;
         for (let i = 0; i < rows.length; i++) {
-            if (rows[i].time <= previewTime) found = i;
+            if (playbackTime(rows[i], draggingOffset) <= now) found = i;
             else break;
         }
         return found;
@@ -253,27 +270,58 @@ const CurrentLyrics: Component<{
 
                 <Show when={c.current()}>
                     {(cur) => (
-                        <div class="flex flex-row flex-wrap items-center gap-2 text-sm max-md:w-full">
-                            <label for="lyric-offset">偏移（毫秒）：</label>
-                            <input
-                                id="lyric-offset"
-                                type="number"
-                                class="max-md:flex-1 min-w-0 w-24 px-2 py-1 min-h-11 text-base border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white"
-                                value={offsetShown()}
-                                onChange={(e) =>
-                                    applyOffset(e.currentTarget.value)
-                                }
-                                disabled={c.saving()}
-                            />
-                            <Button
-                                class="px-3 py-1"
-                                onClick={() => c.updateOffset(0)}
-                                disabled={c.saving() || cur().offset === 0}
-                            >
-                                归零
-                            </Button>
+                        <>
+                            <div class="flex items-center gap-2 text-sm max-md:w-full">
+                                <label for="lyric-offset" class="w-20">
+                                    偏移 (毫秒)
+                                </label>
+                                <input
+                                    id="lyric-offset"
+                                    type="number"
+                                    class={timingInputClass}
+                                    value={offsetShown()}
+                                    onChange={(e) =>
+                                        applyTiming("offset", e.currentTarget)
+                                    }
+                                    disabled={c.saving()}
+                                />
+                                <Button
+                                    class="px-3 py-1"
+                                    onClick={() => c.updateTiming("offset", 0)}
+                                    disabled={c.saving() || cur().offset === 0}
+                                >
+                                    归零
+                                </Button>
+                            </div>
+                            <div class="flex items-center gap-2 text-sm max-md:w-full">
+                                <label for="lyric-speed" class="max-md:w-20">
+                                    歌词倍速
+                                </label>
+                                <input
+                                    id="lyric-speed"
+                                    type="number"
+                                    inputmode="decimal"
+                                    min="0.25"
+                                    max="4"
+                                    step="0.001"
+                                    title="当前谱面可调 0.25 到 4 倍, 大于 1 加快, 小于 1 放慢"
+                                    class={timingInputClass}
+                                    value={cur().speed}
+                                    onChange={(e) =>
+                                        applyTiming("speed", e.currentTarget)
+                                    }
+                                    disabled={c.saving()}
+                                />
+                                <Button
+                                    class="px-3 py-1"
+                                    onClick={() => c.updateTiming("speed", 1)}
+                                    disabled={c.saving() || cur().speed === 1}
+                                >
+                                    原速
+                                </Button>
+                            </div>
                             <Show when={currentLines().length && lineTiming()}>
-                                <span class="text-gray-500 tabular-nums max-md:basis-full">
+                                <span class="text-sm text-gray-500 tabular-nums max-md:basis-full">
                                     当前第 {cursor() + 1} 行
                                     <Show when={currentLines()[cursor() + 1]}>
                                         {" · 距下一行 "}
@@ -281,7 +329,7 @@ const CurrentLyrics: Component<{
                                     </Show>
                                 </span>
                             </Show>
-                        </div>
+                        </>
                     )}
                 </Show>
             </div>
@@ -358,7 +406,7 @@ const CurrentLyrics: Component<{
                             }`}
                         >
                             <span class="text-xs text-gray-400 w-10 md:w-16 shrink-0 pt-1 text-right tabular-nums">
-                                {formatTime(item.time)}
+                                {formatTime(playbackTime(item))}
                             </span>
                             <div class="grow min-w-0 wrap-anywhere flex flex-col">
                                 <p

@@ -78,6 +78,7 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 
 - `LyricSettings.motion` 使用独立的部分更新和参数校验, 缺失时按默认值读取. `setMotion` 广播和新连接快照使用同一完整对象, 见[动画字段](api.md#歌词动画设置).
 - 歌词帧通过 `display_payload` 统一计算行时长和已播放时长. tosu 持续发送相同位置且时钟落后至少 200 ms 时推断暂停. 恢复或与上次同步累计偏差达到 200 ms 时可在同行补发校时帧, 不重复发送歌词列表.
+- `LyricTiming::frame_at` 将原始歌词行起点换算到音频时间轴, 再按播放位置定位. 即使共用音频文件, 切换 `bid` 也要重新读取偏移和倍速. 不改写缓存时间戳或 tosu 播放位置.
 - 路由负责入参、状态码与响应，业务决策放在 `service/`，数据库访问沿用 `entity/`；歌词平台适配放在 `lyric/source/`，避免跨层复制业务规则。
 - HTTP 管理错误沿用统一响应与语义化状态码；管理 mutation 落库成功后才广播并返回最终状态。内部错误不要伪装成成功。
 - WS `/ws` 为展示推送；新增管理功能继续走 `/api/*`。调整展示事件需同步前端类型和消费逻辑，并保持新连接获得完整快照。
@@ -96,7 +97,7 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 | --------------- | -------------- | ------------------------------------------------------------------------------------------- |
 | `lyric_cache`   | 歌词缓存       | 主键为 `bid`，带 `sid`，读取先按 bid、再按 sid 回退；`updated_at` 为毫秒时间戳，受 TTL 约束 |
 | `lyric_binding` | 用户来源绑定   | 按 `sid` 保存，不能随缓存清理删除                                                           |
-| `lyric_config`  | 用户单谱面偏移 | 严格按 `bid` 匹配                                                                           |
+| `lyric_config`  | 偏移和倍速     | 严格按 `bid` 匹配                                                                           |
 | `lyric_block`   | 用户黑名单     | `(scope, value)` 复合唯一索引，新增/迁移需处理重复数据                                      |
 | `config`        | 用户展示设置   | 一行 JSON；新增字段需兼容已有设置与默认值                                                   |
 
@@ -104,7 +105,7 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 - 启动先执行 `Migrator::up`，再执行旧 `lyric_config` 到黑名单的纯数据迁移；重复启动必须安全，不能重复复制或丢失原用户数据。
 - 用独立测试库验证空库初始化、旧库升级、重复启动和数据保留。关键索引、字段回填、缓存格式变化需覆盖旧数据兼容路径。
 - 修改真实库前先停止相关写入并完成备份；SQLite 的 WAL 状态需一并考虑，可使用一致性备份或关闭连接后复制。勿用真实用户库跑清空、回滚或迁移试验。
-- 删除缓存仅操作 `lyric_cache`；来源绑定、偏移、黑名单与展示设置都是用户数据，不得连带删除。
+- 删除缓存仅操作 `lyric_cache`, 来源绑定, 偏移, 倍速, 黑名单与展示设置都是用户数据, 不得连带删除.
 - 资源组装和启动资源补齐不得覆盖 `config.json5`、数据库或用户字体；变更 `ensure_runtime_dir()` 时核对运行路径和旧字体目录迁移。
 - `rust-embed` 从后端 crate 的 `../embed`（仓库根目录的 `embed/`）读取资源；前端资源有改动时先在根目录执行 `just assemble-embed`，再构建后端，或使用 `just package ./release`。
 

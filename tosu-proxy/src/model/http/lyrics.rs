@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::lyric::LyricLine;
+use crate::model::shared::LyricTiming;
 use crate::osu_source::OsuSongInfo;
 use crate::service::lyric_content_service::Candidate;
 
@@ -59,7 +60,8 @@ pub struct SourceBinding {
 #[serde(rename_all = "camelCase")]
 pub struct CurrentLyricResponse {
     pub song: SongDto,
-    pub offset: i32,
+    #[serde(flatten)]
+    pub timing: LyricTiming,
     pub current: i32,
     pub next_time: i32,
     pub lyric: Vec<LyricLineDto>,
@@ -101,9 +103,10 @@ pub struct DeleteSourceResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OffsetResponse {
+pub struct TimingResponse {
     pub ok: bool,
-    pub offset: i32,
+    #[serde(flatten)]
+    pub timing: LyricTiming,
 }
 
 #[derive(Debug, Clone, Serialize)]

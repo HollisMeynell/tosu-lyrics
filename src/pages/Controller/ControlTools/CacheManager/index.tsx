@@ -164,7 +164,7 @@ export default function CacheManager() {
             <div class="header space-x-4">
                 <h2 class="text-xl font-medium inline">歌词缓存</h2>
                 <p class="text-sm inline text-gray-500">
-                    可以放心清理：删除缓存不会影响你绑定的歌词、偏移设置和黑名单
+                    删除缓存不会影响歌词绑定, 偏移, 倍速和黑名单
                 </p>
             </div>
             <hr class="w-30 border-gray-400 dark:border-gray-600" />

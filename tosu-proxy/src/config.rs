@@ -35,6 +35,7 @@ pub static CONFIG_ENDPOINT_LYRICS_SEARCH: &str = "search";
 pub static CONFIG_ENDPOINT_LYRICS_PREVIEW: &str = "preview";
 pub static CONFIG_ENDPOINT_LYRICS_SOURCE: &str = "source";
 pub static CONFIG_ENDPOINT_LYRICS_OFFSET: &str = "offset";
+pub static CONFIG_ENDPOINT_LYRICS_SPEED: &str = "speed";
 pub static CONFIG_ENDPOINT_LYRICS_UPLOAD: &str = "upload";
 pub static CONFIG_ENDPOINT_LYRICS_TRANSLATION_CHECK: &str = "translation-check";
 pub static CONFIG_ENDPOINT_DISPLAY: &str = "display";

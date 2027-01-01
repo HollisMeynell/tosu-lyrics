@@ -1,3 +1,4 @@
+use crate::model::shared::LyricTiming;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -5,7 +6,8 @@ use serde::Serialize;
 pub struct StatusResponse {
     pub song: Option<StatusSong>,
     pub lyric: StatusLyric,
-    pub offset: i32,
+    #[serde(flatten)]
+    pub timing: LyricTiming,
     pub blocked: bool,
 }
 
@@ -55,7 +57,8 @@ impl StatusLyric {
 #[serde(rename_all = "camelCase")]
 pub struct CurrentSongResponse {
     pub song: StatusSong,
-    pub offset: i32,
+    #[serde(flatten)]
+    pub timing: LyricTiming,
     pub current: i32,
     pub next_time: i32,
     pub lyric: Vec<crate::model::http::lyrics::LyricLineDto>,

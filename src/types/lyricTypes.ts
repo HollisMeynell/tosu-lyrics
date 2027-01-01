@@ -9,6 +9,11 @@ export type LyricLine = {
     origin?: string;
 };
 
+export type LyricTiming = {
+    offset: number;
+    speed: number;
+};
+
 export type LineTiming = {
     duration: number;
     elapsed: number;

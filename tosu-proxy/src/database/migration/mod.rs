@@ -4,6 +4,7 @@ mod m20240101_000001_create_tables;
 mod m20240101_000002_add_updated_at_to_cache;
 mod m20240101_000003_add_reason_to_block;
 mod m20240101_000004_create_lyric_block_unique_index;
+mod m20270101_000001_add_speed_to_lyric_config;
 
 pub struct Migrator;
 
@@ -15,6 +16,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000002_add_updated_at_to_cache::Migration),
             Box::new(m20240101_000003_add_reason_to_block::Migration),
             Box::new(m20240101_000004_create_lyric_block_unique_index::Migration),
+            Box::new(m20270101_000001_add_speed_to_lyric_config::Migration),
         ]
     }
 }

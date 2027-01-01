@@ -6,7 +6,7 @@ use crate::osu_source::OsuSource;
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use tokio::time::{Duration, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -18,7 +18,6 @@ pub struct TosuWebsocketClient {
     url: String,
     bid: AtomicI64,
     sid: AtomicI64,
-    audio_file: Mutex<String>,
     reconnect_delay_ms: u64,
     connection_timeout_ms: u64,
     heartbeat_timeout_ms: u64,
@@ -41,7 +40,6 @@ impl TosuWebsocketClient {
             url: url.to_string(),
             bid: AtomicI64::default(),
             sid: AtomicI64::default(),
-            audio_file: Mutex::new(String::new()),
             reconnect_delay_ms: 1000,
             connection_timeout_ms: 5000,
             heartbeat_timeout_ms: 3000,
@@ -58,7 +56,6 @@ impl TosuWebsocketClient {
             url: url.to_string(),
             bid: AtomicI64::default(),
             sid: AtomicI64::default(),
-            audio_file: Mutex::new(String::new()),
             reconnect_delay_ms,
             connection_timeout_ms,
             heartbeat_timeout_ms,
@@ -202,12 +199,7 @@ impl TosuWebsocketClient {
         let old_bid = self.bid.load(Ordering::SeqCst);
         let old_sid = self.sid.load(Ordering::SeqCst);
 
-        let update_song_info = {
-            let current_audio = self.audio_file.lock().await;
-            old_sid != sid || (old_bid != bid && *current_audio != tosu_data.files.audio)
-        };
-
-        if update_song_info {
+        if old_sid != sid || old_bid != bid {
             self.update_song_info(tosu_data, bid, sid, now).await;
         } else {
             self.on_osu_state_change(super::OsuState::Time(now)).await;
@@ -217,11 +209,6 @@ impl TosuWebsocketClient {
     async fn update_song_info(&self, mut tosu_data: TosuApi, bid: i64, sid: i64, now: i32) {
         self.sid.store(sid, Ordering::SeqCst);
         self.bid.store(bid, Ordering::SeqCst);
-
-        {
-            let mut audio_file = self.audio_file.lock().await;
-            *audio_file = tosu_data.files.audio.clone();
-        }
 
         let length = crate::util::read_audio_length(tosu_data.audio_path())
             .await
