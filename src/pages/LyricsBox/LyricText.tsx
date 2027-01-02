@@ -10,7 +10,7 @@ import {
     shadow,
     textColor,
 } from "@/stores/settingsStore";
-import type { LineTiming } from "@/types/lyricTypes";
+import type { LineTiming, LyricWord } from "@/types/lyricTypes";
 import { resolveFamily } from "@/utils/fonts";
 import { followLongLine, syncAnimation } from "@/utils/lyricScroll";
 
@@ -28,6 +28,48 @@ function splitCharacters(text: string) {
     return chars.length <= 160 ? chars : [];
 }
 
+type Glyph = { text: string; startMs?: number; durationMs?: number };
+
+function splitGlyphs(
+    text: string,
+    words: LyricWord[] | undefined,
+    animate: boolean,
+    lineDuration: number
+): Glyph[] {
+    const chars = splitCharacters(text);
+    if (!chars.length) return [];
+    const fallback = () => (animate ? chars.map((text) => ({ text })) : []);
+    if (!words?.length || words.map((word) => word.text).join("") !== text)
+        return fallback();
+
+    const glyphs: Glyph[] = [];
+    let cursor = 0;
+    for (const word of words) {
+        const first = cursor;
+        let width = 0;
+        while (width < word.text.length && cursor < chars.length) {
+            width += chars[cursor++].length;
+        }
+        // 词边界不能切开组合字符. 词内只给可见字素分配演唱时间.
+        if (!width || width !== word.text.length) return fallback();
+        const span =
+            word.durationMs ?? Math.max(1, lineDuration - word.startMs);
+        if (!animate) {
+            glyphs.push({ ...word, durationMs: span });
+            continue;
+        }
+        const group = chars.slice(first, cursor);
+        const count = group.filter((char) => char.trim()).length;
+        const durationMs = span / Math.max(1, count);
+        let startMs = word.startMs;
+        for (const char of group) {
+            glyphs.push({ text: char, startMs, durationMs });
+            if (char.trim()) startMs += durationMs;
+        }
+    }
+    return glyphs;
+}
+
 const entrance = {
     typewriter: [{ opacity: 0 }, { opacity: 1 }],
     rise: [
@@ -41,11 +83,15 @@ const entrance = {
     ],
 };
 
-function sweep(node: Element, timing: LineTiming, index = 0, count = 1) {
-    const duration = timing.duration / count;
+function sweep(
+    node: Element,
+    timing: LineTiming,
+    delay = 0,
+    duration = timing.duration
+) {
     const animation = node.animate(
         [{ backgroundPosition: "100% 0" }, { backgroundPosition: "0% 0" }],
-        { duration, delay: duration * index, fill: "both" }
+        { duration, delay, fill: "both" }
     );
     syncAnimation(animation, timing);
     onCleanup(() => animation.cancel());
@@ -53,6 +99,7 @@ function sweep(node: Element, timing: LineTiming, index = 0, count = 1) {
 
 interface LyricTextProps {
     text: string;
+    words?: LyricWord[];
     timing: LineTiming | null;
     reduced: boolean;
     secondary?: boolean;
@@ -90,9 +137,13 @@ export default function LyricText(props: LyricTextProps) {
         active() && !props.reduced ? motion().character : "none"
     );
     const stagger = createMemo(() => motion().staggerMs);
-    const chars = createMemo(() =>
-        character() === "none" ? [] : splitCharacters(props.text)
-    );
+    const glyphs = createMemo(() => {
+        const timing = props.timing;
+        if (!timing || props.secondary) return [];
+        const animate = character() !== "none";
+        if (!animate && !(progress() && props.words?.length)) return [];
+        return splitGlyphs(props.text, props.words, animate, timing.duration);
+    });
 
     createEffect(() => {
         if (props.timing) {
@@ -112,8 +163,9 @@ export default function LyricText(props: LyricTextProps) {
         const timing = props.timing;
         if (!timing || props.secondary) return;
         const mode = character();
-        const count = chars().length;
-        if (mode === "none" || !count) {
+        const parts = glyphs();
+        const count = parts.length;
+        if (!count) {
             if (progress()) sweep(ink, timing);
             return;
         }
@@ -125,15 +177,21 @@ export default function LyricText(props: LyricTextProps) {
             Math.max(1, count - 1);
         const step = Math.min(stagger() || 5000 / count, maxStep);
         Array.from(ink.children).forEach((node, index) => {
-            const animation = node.animate(entrance[mode], {
-                delay: step * index,
-                duration,
-                easing: "cubic-bezier(.22,.8,.28,1)",
-                fill: "both",
-            });
-            syncAnimation(animation, timing);
-            onCleanup(() => animation.cancel());
-            if (progress()) sweep(node, timing, index, count);
+            const part = parts[index];
+            if (mode !== "none") {
+                const animation = node.animate(entrance[mode], {
+                    delay: part.startMs ?? step * index,
+                    duration: Math.min(duration, part.durationMs ?? duration),
+                    easing: "cubic-bezier(.22,.8,.28,1)",
+                    fill: "both",
+                });
+                syncAnimation(animation, timing);
+                onCleanup(() => animation.cancel());
+            }
+            if (progress()) {
+                const span = part.durationMs ?? timing.duration / count;
+                sweep(node, timing, part.startMs ?? span * index, span);
+            }
         });
     });
 
@@ -147,18 +205,18 @@ export default function LyricText(props: LyricTextProps) {
                 ref={ink}
                 class="lyric-ink"
                 style={style()}
-                classList={{ "lyric-sweep": progress() && !chars().length }}
-                aria-label={chars().length ? props.text : undefined}
+                classList={{ "lyric-sweep": progress() && !glyphs().length }}
+                aria-label={glyphs().length ? props.text : undefined}
             >
-                <Show when={chars().length} fallback={props.text}>
-                    <Index each={chars()}>
-                        {(char) => (
+                <Show when={glyphs().length} fallback={props.text}>
+                    <Index each={glyphs()}>
+                        {(glyph) => (
                             <span
                                 aria-hidden="true"
                                 class="lyric-glyph"
                                 classList={{ "lyric-sweep": progress() }}
                             >
-                                {char()}
+                                {glyph().text}
                             </span>
                         )}
                     </Index>

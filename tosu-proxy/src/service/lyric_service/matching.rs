@@ -1,5 +1,6 @@
 use super::*;
-use futures_util::FutureExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use std::panic::AssertUnwindSafe;
 
 #[derive(Default)]
@@ -87,23 +88,28 @@ impl LoadPlan {
     }
 }
 
+type SourceResult = (&'static str, Result<Vec<SongInfo>>);
+
+fn search_sources(query: &MatchQuery) -> FuturesUnordered<impl Future<Output = SourceResult>> {
+    crate::lyric::LyricSourceEnum::sources()
+        .map(|source| async move {
+            let name = source.name();
+            let result = query.search(source).await;
+            if let Err(err) = &result {
+                debug!(%err, name, "平台搜索失败");
+            }
+            (name, result)
+        })
+        .collect()
+}
+
 async fn search_raw(query: MatchQuery) -> Result<Candidates> {
-    let (qq, netease) = tokio::join!(
-        query.search(&*QQ_LYRIC_SOURCE),
-        query.search(&*NETEASE_LYRIC_SOURCE)
-    );
     let mut songs = Vec::new();
     let mut failure = None;
-    for (name, result) in [
-        (QQ_LYRIC_SOURCE.name(), qq),
-        (NETEASE_LYRIC_SOURCE.name(), netease),
-    ] {
+    for (name, result) in search_sources(&query).collect::<Vec<_>>().await {
         match result {
             Ok(list) => songs.extend(list.into_iter().map(|song| (name, song))),
-            Err(err) => {
-                debug!(%err, name, "平台搜索失败");
-                failure = Some(err);
-            }
+            Err(err) => failure = Some(err),
         }
     }
     if songs.is_empty()

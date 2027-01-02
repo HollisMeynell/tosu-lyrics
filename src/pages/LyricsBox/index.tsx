@@ -101,9 +101,12 @@ const LyricPage: Component<PageProps> = (props) => {
                         (lineOffset(index() - props.frame.index) *
                             props.heightScale) /
                         16;
-                    const timing = createMemo(() =>
-                        active() ? props.frame.timing : null
-                    );
+                    const timing = createMemo(() => {
+                        const clock = active() ? props.frame.timing : null;
+                        return clock && line.durationMs
+                            ? { ...clock, duration: line.durationMs }
+                            : clock;
+                    });
                     return (
                         <li
                             class="lyric-row"
@@ -119,6 +122,11 @@ const LyricPage: Component<PageProps> = (props) => {
                         >
                             <LyricText
                                 text={main()}
+                                words={
+                                    line.origin && useTranslationAsMain()
+                                        ? undefined
+                                        : line.words
+                                }
                                 timing={timing()}
                                 reduced={props.reduced}
                             />

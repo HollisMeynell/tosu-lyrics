@@ -10,15 +10,40 @@ use tokio::sync::{Mutex, OnceCell, Semaphore};
 const CAPACITY: usize = 128;
 const TTL: Duration = Duration::from_secs(60);
 static REQUESTS: Semaphore = Semaphore::const_new(8);
+static RETRY_AFTER: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) async fn request_json<T: DeserializeOwned>(
     source: &str,
     request: RequestBuilder,
 ) -> Result<T> {
     let _permit = REQUESTS.acquire().await.map_err(|_| Error::Impossible)?;
+    if RETRY_AFTER
+        .lock()
+        .await
+        .get(source)
+        .is_some_and(|&until| until > Instant::now())
+    {
+        return Err(Error::SourceUnavailable(format!(
+            "{source} 请求受限, 请稍后重试"
+        )));
+    }
     let response = request.send().await.map_err(|err| {
         Error::SourceUnavailable(format!("{source} 请求失败: {}", err.without_url()))
     })?;
+    if matches!(response.status().as_u16(), 429 | 503) {
+        let seconds = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.parse::<u32>().ok())
+            .unwrap_or(1);
+        let delay = Duration::from_secs(u64::from(seconds))
+            + Duration::from_millis(rand::random_range(50..=250));
+        RETRY_AFTER
+            .lock()
+            .await
+            .insert(source.to_owned(), Instant::now() + delay);
+    }
     if !response.status().is_success() {
         return Err(Error::SourceUnavailable(format!(
             "{source} HTTP {}",
@@ -85,6 +110,7 @@ impl LyricSourceEnum {
             Ok(value) => Ok(value.clone()),
             Err(Error::NoLyrics) => Err(Error::NoLyrics),
             Err(Error::LyricParse(message)) => Err(Error::LyricParse(message)),
+            Err(Error::InvalidParam(message)) => Err(Error::InvalidParam(message.clone())),
             Err(Error::SourceUnavailable(message)) => {
                 Err(Error::SourceUnavailable(message.clone()))
             }

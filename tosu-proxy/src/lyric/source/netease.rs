@@ -1,4 +1,4 @@
-use super::{CLIENT, LyricResult, LyricSource, SongInfo, fetch::request_json};
+use super::{CLIENT, LyricLine, LyricResult, LyricSource, SongInfo, fetch::request_json};
 use crate::error::{Error, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -52,11 +52,13 @@ struct NeteaseLyricResponse {
     lrc: Option<LyricItem>,
     #[serde(default)]
     tlyric: Option<LyricItem>,
+    yrc: Option<LyricItem>,
+    ytlrc: Option<LyricItem>,
 }
 
 #[derive(Deserialize)]
 struct LyricItem {
-    lyric: String,
+    lyric: Option<String>,
 }
 
 impl Default for NeteaseLyricSource {
@@ -76,7 +78,7 @@ impl NeteaseLyricSource {
 
     fn lyric_url(song_id: &str) -> String {
         format!(
-            "{}/song/lyric?id={}&lv=1&kv=1&tv=-1",
+            "{}/song/lyric?id={}&lv=1&kv=1&tv=-1&yv=1&ytv=-1",
             NETEASE_API_BASE,
             percent_encoding::utf8_percent_encode(song_id, percent_encoding::NON_ALPHANUMERIC)
         )
@@ -135,12 +137,20 @@ impl LyricSource for NeteaseLyricSource {
         if result.pure_music || result.no_lyric || result.uncollected {
             return Err(Error::NoLyrics);
         }
-        if result.lrc.is_none() && result.tlyric.is_none() {
+        if result.lrc.is_none() && result.tlyric.is_none() && result.yrc.is_none() {
             return Err(Error::SourceUnavailable("Netease 响应缺少歌词字段".into()));
         }
-        LyricResult::new(
-            result.lrc.map(|item| item.lyric),
-            result.tlyric.map(|item| item.lyric),
-        )
+        let lines = result
+            .yrc
+            .and_then(|item| item.lyric)
+            .as_deref()
+            .and_then(LyricLine::parse_timed)
+            .unwrap_or_default();
+        let translation = result
+            .ytlrc
+            .and_then(|item| item.lyric)
+            .filter(|text| !lines.is_empty() && !text.trim().is_empty())
+            .or_else(|| result.tlyric.and_then(|item| item.lyric));
+        LyricResult::timed(lines, result.lrc.and_then(|item| item.lyric), translation)
     }
 }

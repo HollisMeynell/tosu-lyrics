@@ -1,5 +1,5 @@
 import { batch, createSignal } from "solid-js";
-import { WebsocketLyric } from "@/api/model.ts";
+import type { LyricLine as PayloadLine, WebsocketLyric } from "@/api/model.ts";
 import {
     LineTiming,
     LyricLine,
@@ -18,18 +18,15 @@ export const [lyricStateEvent, setLyricStateEvent] =
     createSignal<LyricStateEvent>();
 export const [candidatesReady, setCandidatesReady] = createSignal<SongTicket>();
 
-const toDisplayLine = (line: {
-    origin?: string;
-    translation?: string;
-}): LyricLine => {
-    const { origin, translation } = line;
-    if (translation != null) {
-        return origin != null
-            ? { main: translation, origin }
-            : { main: translation };
-    }
-    return { main: origin ?? "" };
-};
+const toDisplayLine = ({
+    origin,
+    translation,
+    ...timing
+}: PayloadLine): LyricLine => ({
+    ...timing,
+    main: translation || origin || "",
+    origin: translation ? origin : undefined,
+});
 
 export const applyLyricEvent = (data: WebsocketLyric) => {
     const nextLyrics = data.lyric?.map(toDisplayLine) ?? lyrics();
@@ -45,7 +42,9 @@ export const applyLyricEvent = (data: WebsocketLyric) => {
     const elapsed = data.elapsedTime ?? 0;
     const duration =
         data.durationMs ??
-        (data.nextTime >= 0 ? elapsed + data.nextTime : 4000);
+        (data.nextTime >= 0
+            ? elapsed + data.nextTime
+            : (nextLyrics[data.current].durationMs ?? 4000));
     batch(() => {
         setLyrics(nextLyrics);
         setCursor(data.current);

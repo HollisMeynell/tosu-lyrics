@@ -1,6 +1,7 @@
 use crate::database::LyricUploadEntity;
 use crate::error::{Error, Result};
 use crate::lyric::{Lyric, LyricLine, LyricSourceEnum, SongInfo};
+use crate::model::http::lyrics::LyricLineDto;
 use crate::model::shared::LyricTiming;
 use crate::service::{
     CandidateList, LYRIC_SERVICE, LyricService, SongTicket, SourceRequest, TimingChange,
@@ -39,7 +40,7 @@ fn to_candidate(
         length: song.length,
         active,
         title_score,
-        duration_delta,
+        duration_delta: if song.length == 0 { 0 } else { duration_delta },
     }
 }
 
@@ -98,17 +99,7 @@ pub struct PreviewDto {
 fn lines_to_json(lines: &[LyricLine]) -> Vec<Value> {
     lines
         .iter()
-        .map(|line| {
-            let mut item = serde_json::Map::new();
-            item.insert("time".into(), json!((line.time * 1000.0).round() as i64));
-            if let Some(origin) = &line.origin {
-                item.insert("origin".into(), json!(origin));
-            }
-            if let Some(translation) = &line.translation {
-                item.insert("translation".into(), json!(translation));
-            }
-            Value::Object(item)
-        })
+        .map(|line| json!(LyricLineDto::from(line)))
         .collect()
 }
 

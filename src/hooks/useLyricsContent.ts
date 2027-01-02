@@ -190,8 +190,12 @@ export function createLyricsContentController(withCandidates = false) {
     const fillTranslations = async (items: Candidate[]) => {
         if (items.length === 0) return;
         try {
+            // LRCLIB 不提供独立译文, 避免为状态标记串行下载整批歌词.
             const results = await checkTranslations(
-                items.map(({ source, key }) => ({ source, key }))
+                items
+                    .filter(({ source }) => source !== "LRCLIB")
+                    .slice(0, 60)
+                    .map(({ source, key }) => ({ source, key }))
             );
             if (disposed || items !== candidates()) return;
             setLyricStatuses((prev) => {

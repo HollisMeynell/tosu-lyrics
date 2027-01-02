@@ -1,17 +1,23 @@
+mod amll;
 mod fetch;
+mod lrclib;
 mod netease;
 mod qq;
+mod soda;
 
-use super::Lyric;
+use super::{Lyric, LyricLine};
 use crate::error::{Error, Result};
 use crate::osu_source::OsuSongInfo;
+pub use amll::AmllLyricSource;
 use async_trait::async_trait;
 use futures_util::future::join_all;
+pub use lrclib::LrclibLyricSource;
 pub use netease::NeteaseLyricSource;
 pub use qq::QQLyricSource;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+pub use soda::SodaLyricSource;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use tracing::debug;
@@ -42,6 +48,8 @@ const NETEASE_SEARCH_URL_MAX: usize = 7000;
 
 fn search_url_limit(source: &str) -> Option<(&'static str, &'static str, usize)> {
     match source {
+        "LRCLIB" => Some((lrclib::SEARCH_PREFIX, "", 7000)),
+        "Soda" => Some((soda::SEARCH_PREFIX, soda::SEARCH_SUFFIX, 7000)),
         "QQ" => Some((QQ_SEARCH_URL_PREFIX, "", QQ_SEARCH_URL_MAX)),
         "Netease" => Some((
             NETEASE_SEARCH_URL_PREFIX,
@@ -93,6 +101,10 @@ macro_rules! static_source {
         }
 
         impl LyricSourceEnum {
+            pub(crate) fn sources() -> impl Iterator<Item = &'static dyn LyricSource> {
+                [$(&*$name as &'static dyn LyricSource),*].into_iter()
+            }
+
             async fn fetch_uncached(&self, song_id: &str) -> Result<LyricResult> {
                 match self {
                     $(Self::$t(source) => source.fetch_lyrics(song_id).await),*
@@ -113,6 +125,9 @@ macro_rules! static_source {
 static_source! {
     QQ_LYRIC_SOURCE: QQLyricSource,
     NETEASE_LYRIC_SOURCE: NeteaseLyricSource,
+    AMLL_LYRIC_SOURCE: AmllLyricSource,
+    LRCLIB_LYRIC_SOURCE: LrclibLyricSource,
+    SODA_LYRIC_SOURCE: SodaLyricSource,
 }
 
 static VERSION_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -297,7 +312,7 @@ fn artist_score(query: &str, candidate: &str) -> i32 {
 }
 
 fn length_score(candidate: u32, audio: u32) -> i32 {
-    if audio == NO_LENGTH {
+    if audio == NO_LENGTH || candidate == NO_LENGTH {
         return 0;
     }
     let diff = candidate.abs_diff(audio);
@@ -439,6 +454,9 @@ impl MatchQuery {
                 }
             }
         }
+        if matches!(source.name(), "LRCLIB" | "Soda") && terms.len() > 2 {
+            terms.drain(..terms.len() - 2);
+        }
         let results = join_all(terms.iter().map(|term| source.search_music(term))).await;
         let mut songs = Vec::new();
         let mut seen = HashSet::new();
@@ -498,8 +516,12 @@ impl MatchQuery {
                 let conflict =
                     artist == 0 && !self.artists.is_empty() && !is_generic_artist(&song.artist);
                 let version = version_adjust(version_title, &song.title, title);
-                let eligible = (self.length == NO_LENGTH
-                    || song.length.abs_diff(self.length) <= MAX_LENGTH_DIFF)
+                let length_ok = if song.length == NO_LENGTH {
+                    title == 100 && artist > 0
+                } else {
+                    self.length == NO_LENGTH || song.length.abs_diff(self.length) <= MAX_LENGTH_DIFF
+                };
+                let eligible = length_ok
                     && title >= MIN_TITLE_SCORE
                     && version != VERSION_CONFLICT
                     && (title >= TITLE_STRONG_SCORE || artist > 0)
@@ -519,8 +541,11 @@ impl MatchQuery {
                 }
             })
             .collect();
-        let delta =
-            |song: &SongInfo| (self.length != NO_LENGTH).then(|| song.length.abs_diff(self.length));
+        let delta = |song: &SongInfo| match (self.length, song.length) {
+            (NO_LENGTH, _) => 0,
+            (_, NO_LENGTH) => u32::MAX,
+            (audio, candidate) => audio.abs_diff(candidate),
+        };
         ranked.sort_by(|a, b| {
             b.eligible
                 .cmp(&a.eligible)
@@ -569,6 +594,14 @@ impl MatchQuery {
                         continue;
                     }
                 };
+                if item.song.length == NO_LENGTH
+                    && self.length != NO_LENGTH
+                    && fetched.lyric.get_lyrics().last().is_some_and(|line| {
+                        line.time * 1000.0 > self.length.saturating_add(MAX_LENGTH_DIFF) as f32
+                    })
+                {
+                    continue;
+                }
                 let Some(quality) = lyric_quality(&fetched.lyric, self.length) else {
                     continue;
                 };
@@ -642,19 +675,32 @@ fn lyric_quality(lyric: &Lyric, length: u32) -> Option<i32> {
 pub struct LyricResult {
     pub lyric: Option<String>,
     pub trans: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<LyricLine>,
 }
 
 impl LyricResult {
     fn new(lyric: Option<String>, trans: Option<String>) -> Result<Self> {
+        Self::timed(Vec::new(), lyric, trans)
+    }
+
+    fn timed(lines: Vec<LyricLine>, lyric: Option<String>, trans: Option<String>) -> Result<Self> {
         let lyric = lyric.filter(|text| !text.trim().is_empty());
         let trans = trans.filter(|text| !text.trim().is_empty());
-        if lyric.is_none() && trans.is_none() {
+        if lines.is_empty() && lyric.is_none() && trans.is_none() {
             return Err(Error::NoLyrics);
         }
-        Ok(Self { lyric, trans })
+        Ok(Self {
+            lyric,
+            trans,
+            lines,
+        })
     }
 
     fn parse(&self) -> Result<Lyric> {
+        if !self.lines.is_empty() {
+            return Lyric::from_lines(self.lines.clone(), self.trans.as_deref());
+        }
         match (self.lyric.as_deref(), self.trans.as_deref()) {
             (Some(lyric), trans) => Lyric::parse(lyric, trans, None),
             (None, Some(trans)) => Lyric::parse(trans, None, None),

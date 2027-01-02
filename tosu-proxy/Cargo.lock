@@ -4845,6 +4845,7 @@ dependencies = [
  "ttf-parser",
  "tungstenite",
  "webbrowser",
+ "yaml-rust2",
 ]
 
 [[package]]

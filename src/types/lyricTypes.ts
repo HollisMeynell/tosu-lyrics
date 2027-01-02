@@ -4,7 +4,18 @@ export type LyricRawLine = {
     second?: string;
 };
 
-export type LyricLine = {
+export type LyricWord = {
+    text: string;
+    startMs: number;
+    durationMs?: number;
+};
+
+export type VocalTiming = {
+    durationMs?: number;
+    words?: LyricWord[];
+};
+
+export type LyricLine = VocalTiming & {
     main: string;
     origin?: string;
 };

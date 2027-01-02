@@ -41,12 +41,15 @@ const lyricBadge = (status: LyricStatus | undefined) => {
     };
 };
 
-/** 候选歌曲 → 音乐平台详情页；key 就是平台歌曲 id（QQ= songmid，网易云= 歌曲 id） */
 const platformUrl = (candidate: Candidate) => {
     if (candidate.source === "QQ")
         return `https://y.qq.com/n/ryqq/songDetail/${candidate.key}`;
     if (candidate.source === "Netease")
         return `https://music.163.com/#/song?id=${candidate.key}`;
+    if (candidate.source === "AMLL")
+        return `https://amllhub.bikonoo.com/lyric/${encodeURIComponent(candidate.key)}`;
+    if (candidate.source === "Soda")
+        return `https://music.douyin.com/qishui/share/track?track_id=${encodeURIComponent(candidate.key)}`;
     return null;
 };
 const SearchResult: Component<{
@@ -72,6 +75,10 @@ const SearchResult: Component<{
         c.lyricStatuses()[c.candidateId(candidate)];
     const previewing = (candidate: Candidate) =>
         c.previewTarget() === c.candidateId(candidate);
+    const hasWordSync = (candidate: Candidate) => {
+        const preview = c.previews()[c.candidateId(candidate)];
+        return preview?.lines.some((line) => (line.words?.length ?? 0) > 1);
+    };
 
     const currentLength = () => c.current()?.song.length ?? 0;
 
@@ -128,8 +135,15 @@ const SearchResult: Component<{
                                     {lyricBadge(statusOf(candidate)).text}
                                 </span>
                                 <span class="px-2 py-0.5 text-xs rounded bg-gray-100 dark:bg-gray-800">
-                                    {candidate.source}
+                                    {candidate.source === "Soda"
+                                        ? "汽水音乐"
+                                        : candidate.source}
                                 </span>
+                                <Show when={hasWordSync(candidate)}>
+                                    <span class="text-xs text-pink-600 dark:text-pink-300">
+                                        逐词同步
+                                    </span>
+                                </Show>
                                 <Show
                                     when={platformUrl(candidate)}
                                     fallback={
@@ -152,10 +166,17 @@ const SearchResult: Component<{
                                         </a>
                                     )}
                                 </Show>
-                                <span class="text-xs text-gray-500">
-                                    {Math.round(candidate.length / 1000)}s
-                                </span>
-                                <Show when={currentLength() > 0}>
+                                <Show when={candidate.length > 0}>
+                                    <span class="text-xs text-gray-500">
+                                        {Math.round(candidate.length / 1000)}s
+                                    </span>
+                                </Show>
+                                <Show
+                                    when={
+                                        candidate.length > 0 &&
+                                        currentLength() > 0
+                                    }
+                                >
                                     <span
                                         class={`text-xs font-medium ${deltaView(candidate.length - currentLength()).cls}`}
                                         title={`当前 ${Math.round(currentLength() / 1000)}s, 候选 ${Math.round(candidate.length / 1000)}s`}

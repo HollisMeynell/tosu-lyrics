@@ -2,11 +2,54 @@ use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 mod parse {
+    use super::{LyricLine, WordSpan};
     use regex::Regex;
     use std::sync::LazyLock;
 
     static REG_LYRIC_LINE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[([0-9]+):([0-9]+(?:[.:][0-9]+)?)](.+)").unwrap());
+
+    pub(super) fn timed_line(line: &str) -> Option<LyricLine> {
+        static ABSOLUTE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\(([0-9]+),([0-9]+),-?[0-9]+\)").unwrap());
+        static RELATIVE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"<([0-9]+),([0-9]+),-?[0-9]+>").unwrap());
+        let (header, body) = line.strip_prefix('[')?.split_once(']')?;
+        let (start, duration) = header.split_once(',')?;
+        let start = start.parse::<u32>().ok()?;
+        let end = start.checked_add(duration.parse().ok()?)?;
+        // 网易云 YRC 给绝对时间, 汽水音乐给相对行起点的偏移.
+        let (pattern, base) = match body.as_bytes().first()? {
+            b'(' => (&*ABSOLUTE, 0),
+            b'<' => (&*RELATIVE, start),
+            _ => return None,
+        };
+        let mut markers = pattern.captures_iter(body).peekable();
+        if markers.peek()?.get(0)?.start() != 0 {
+            return None;
+        }
+        let mut spans = Vec::new();
+        let mut text = String::new();
+        while let Some(marker) = markers.next() {
+            let from = marker.get(0)?.end();
+            let to = markers
+                .peek()
+                .and_then(|next| next.get(0))
+                .map_or(body.len(), |m| m.start());
+            let word = &body[from..to];
+            if word.is_empty() {
+                continue;
+            }
+            let start_ms = base.checked_add(marker[1].parse().ok()?)?;
+            text.push_str(word);
+            spans.push(WordSpan {
+                text: word.to_owned(),
+                start_ms,
+                end_ms: Some(start_ms.checked_add(marker[2].parse().ok()?)?),
+            });
+        }
+        Some(LyricLine::timed(start, Some(end), text, spans))
+    }
 
     pub(super) struct LyricRawLine {
         /// 秒
@@ -53,7 +96,24 @@ mod parse {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct WordSpan {
+    pub text: String,
+    pub start_ms: u32,
+    pub end_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub text: String,
+    /// 相对行起点的毫秒数
+    pub start_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     /// 秒
     pub time: f32,
@@ -61,6 +121,75 @@ pub struct LyricLine {
     pub origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<LyricWord>,
+}
+
+impl LyricLine {
+    pub(super) fn parse_timed(text: &str) -> Option<Vec<Self>> {
+        let mut lines = Vec::new();
+        for line in text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .map(str::trim_start)
+        {
+            if !matches!(line.as_bytes(), [b'[', b'0'..=b'9', ..]) {
+                continue;
+            }
+            let row = parse::timed_line(line)?;
+            if row.origin.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                lines.push(row);
+            }
+        }
+        Some(lines)
+    }
+
+    pub(super) fn timed(start: u32, end: Option<u32>, text: String, spans: Vec<WordSpan>) -> Self {
+        let end = end.filter(|&t| t > start);
+        let mut words = Vec::with_capacity(spans.len());
+        let mut remaining = text.as_str();
+        let mut previous = start;
+        let mut spans = spans
+            .into_iter()
+            .filter(|span| !span.text.is_empty())
+            .peekable();
+        while let Some(span) = spans.next() {
+            let Some(rest) = remaining.strip_prefix(span.text.as_str()) else {
+                break;
+            };
+            let stop = span
+                .end_ms
+                .or_else(|| spans.peek().map(|w| w.start_ms))
+                .or(end);
+            if span.start_ms < previous || stop.is_some_and(|t| t < span.start_ms) {
+                break;
+            }
+            words.push(LyricWord {
+                text: span.text,
+                start_ms: span.start_ms - start,
+                duration_ms: stop.map(|t| (t - span.start_ms).max(1)),
+            });
+            previous = span.start_ms;
+            remaining = rest;
+        }
+        // 原文和词边界不一致时保留整行, 不把时间套到错误的字上.
+        if !remaining.is_empty() {
+            words.clear();
+        }
+        let duration_ms = end.map(|t| t - start).or_else(|| {
+            let word = words.last()?;
+            word.start_ms.checked_add(word.duration_ms?)
+        });
+        Self {
+            time: start as f32 / 1000.0,
+            origin: Some(text),
+            duration_ms,
+            words,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,31 +269,39 @@ impl Lyric {
             )
         }
 
+        let lines = lyric_lines
+            .into_iter()
+            .map(|raw| LyricLine {
+                time: raw.time,
+                origin: Some(raw.line),
+                ..LyricLine::default()
+            })
+            .collect();
+        Self::from_lines(lines, trans)
+    }
+
+    pub(super) fn from_lines(mut lines: Vec<LyricLine>, trans: Option<&str>) -> Result<Self> {
         // 倒序上传时避免逐行插入移动整段歌词, 保持同时间戳的原有覆盖顺序.
-        lyric_lines.sort_by(|a, b| a.time.total_cmp(&b.time));
+        lines.sort_by(|a, b| a.time.total_cmp(&b.time));
         let mut lyric = Self::default();
-        for LyricRawLine { time, line } in lyric_lines {
-            if !time.is_finite() {
+        for line in lines {
+            if !line.time.is_finite() {
                 return Err(Error::LyricParse("invalid time"));
             }
-            if eq_f32(time, lyric.end_time)
+            if eq_f32(line.time, lyric.end_time)
                 && let Some(last) = lyric.lyrics.last_mut()
             {
-                last.origin = Some(line);
+                *last = line;
             } else {
-                lyric.lyrics.push(LyricLine {
-                    time,
-                    origin: Some(line),
-                    translation: None,
-                });
-                lyric.end_time = time;
+                lyric.end_time = line.time;
+                lyric.lyrics.push(line);
             }
         }
 
         let Some(trans) = trans else {
             return Ok(lyric);
         };
-        for tr in parse_lyric_text_raw(trans) {
+        for tr in parse::parse_lyric_text_raw(trans) {
             let index = lyric
                 .lyrics
                 .partition_point(|line| line.time < tr.time && !eq_f32(line.time, tr.time));

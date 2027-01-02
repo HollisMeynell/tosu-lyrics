@@ -74,7 +74,12 @@ impl LyricService {
             self.now_lyric
                 .as_deref()
                 .map(Lyric::get_lyrics)
-                .map(|lines| lines.iter().map(LyricLinePayload::from).collect())
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .map(|line| LyricLinePayload::at_speed(line, self.timing.speed))
+                        .collect()
+                })
         } else {
             None
         };

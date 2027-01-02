@@ -9,9 +9,9 @@ use crate::database::{
     database,
 };
 use crate::error::{Error, Result};
-use crate::lyric::{
-    Lyric, LyricLine, LyricSource, MatchQuery, NETEASE_LYRIC_SOURCE, QQ_LYRIC_SOURCE, SongInfo,
-};
+use crate::lyric::{Lyric, LyricLine, MatchQuery, SongInfo};
+#[cfg(test)]
+use crate::lyric::{LyricSource, NETEASE_LYRIC_SOURCE, QQ_LYRIC_SOURCE};
 use crate::model::shared::LyricTiming;
 use crate::model::websocket::WebSocketMessage;
 use crate::model::websocket::lyric::{LyricLinePayload, LyricPayload, SequenceType};

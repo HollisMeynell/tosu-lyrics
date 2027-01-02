@@ -55,13 +55,17 @@
 
 `POST /api/lyrics/search` 可只传 `{"title":"Rain"}`, 也可附带 `artist`. 不传标题或标题为空时使用当前歌曲的原文与罗马字信息, 无歌曲则返回 409 `no_song`. `GET /api/lyrics/search-results` 优先返回最近一次手动搜索, 没有时返回自动候选. 加 `?auto=true` 只读自动候选, 不发起联网搜索. 两者均返回 `{generation,total,items}`. `translation-check` 每项的 `unavailable: true` 表示请求或解析失败, 不等于确定没有歌词.
 
-两个接口都按[歌词匹配](backend.md#歌词匹配)中的元数据规则排序, 不可自动采用的候选放在后面, 仍可手动预览和绑定. `titleScore` 只表示标题匹配分, 不是综合分. `durationDelta` 为候选时长减去当前音频时长, 单位 ms, 当前时长未知时返回 0.
+两个接口都按[歌词匹配](backend.md#歌词匹配)中的元数据规则排序, 不可自动采用的候选放在后面, 仍可手动预览和绑定. `titleScore` 只表示标题匹配分, 不是综合分. `durationDelta` 为候选时长减去当前音频时长, 单位 ms. 任一 `length` 为 0 表示曲长未知, 此时 `durationDelta` 为 0, 不代表时长匹配.
+
+`source` 为 `QQ`, `Netease`, `AMLL`, `LRCLIB` 或 `Soda` (汽水音乐). `key` 一律按字符串原样传回, AMLL 使用完整的 `.ttml` 文件名, 其他来源使用各自的曲目或记录 ID. `translation-check` 每批最多 60 项.
 
 ## 单曲歌词校准
 
 `PUT /api/lyrics/speed` 接收 `{"bid":123,"speed":1.1}`, `PUT /api/lyrics/offset` 接收 `{"bid":123,"offset":200}`. 两者只修改各自的字段, 成功时返回 `{"ok":true,"offset":200,"speed":1.1}`. `bid` 可省略, 控制台会传入以防切歌误写. 参数无效返回 400, 无歌曲或谱面已切换返回 409, 写入失败不改变播放状态.
 
 `/api/status` 和 `/api/lyrics/current` 均返回顶层 `offset` 和 `speed`. 歌词行的 `time` 保留原始毫秒数, 在音频中的起点为 `round(time / speed) - offset`. 正偏移使歌词提前. HTTP 和 WS 的 `nextTime`, WS 的 `elapsedTime` 和 `durationMs` 已换算为音频时间, 客户端不再缩放.
+
+当前歌词和预览的行对象可含 `durationMs` (演唱时长) 及 `words: [{text,startMs,durationMs?}]`. `startMs` 相对行起点, `text` 按序拼接为原文. 缺词尾时优先用下一词起点或行尾, 仍未知的末词由展示端按本行显示窗口补齐. HTTP 返回原始毫秒, WS 整帧中的行和词时间已按 `speed` 换算. 偏移只影响行起点.
 
 ## 歌词动画设置
 
@@ -73,7 +77,7 @@
 | `easing` | `smooth` 平滑, `easeOut` 缓出, `linear` 匀速, `spring` 回弹 | `smooth` |
 | `durationMs` | 切换时长, 100~1200 ms | `300` |
 | `character` | `none` 关闭, `typewriter` 打字, `rise` 浮现, `pop` 弹跳 | `none` |
-| `staggerMs` | 逐字间隔, 0~200 ms, 0 按行时长自动分配 | `0` |
+| `staggerMs` | 没有可用逐词时间时的逐字间隔, 0~200 ms, 0 自动分配 | `0` |
 | `progress` | 是否给当前主歌词显示进度色 | `false` |
 | `progressColor` | `#rgb`, `#rgba`, `#rrggbb` 或 `#rrggbbaa` | `#ff8cc6` |
 
@@ -86,6 +90,6 @@
 | `/ws`           | 后端到前端 | 歌词推送, `setColor` / `setFont` / `setFontSize` / `setFontShape` / `setAlignment` / `setTranslationMain` / `setSecondShow` / `setLyricLines` / `setShadow` / `setMotion` / `setClear` / `setBlink` / `setLyricLoading` / `setLyricState` / `setCandidatesReady` |
 | `/ws?id=<名字>` | —           | 展示端**自报稳定身份**，便于定向操作与识别（可选）                                                                                                 |
 
-`type: "lyric"` 的 `current` 为从 0 开始的行号. `nextTime` 为距离下一行的剩余毫秒数, 末行为 -1. `elapsedTime` 为本行已播放毫秒数, 首行前为 -1, 此时 `nextTime` 为距离首行的时间. `durationMs` 是本行总时长, 在首行前或末行音频长度未知时省略. `paused` 来自 tosu 播放位置停滞的推断. 行号不变时也可能收到校时帧, 未附 `lyric` 数组时继续使用原列表.
+`type: "lyric"` 的 `current` 为从 0 开始的行号. `nextTime` 为距离下一行的剩余毫秒数, 末行为 -1. `elapsedTime` 为本行已播放毫秒数, 首行前为 -1, 此时 `nextTime` 为距离首行的时间. 顶层 `durationMs` 是本行到下一行或音频结尾的显示窗口, 在首行前或末行音频长度未知时省略. `lyric[current].durationMs` 则是演唱时长, 可在换行前结束. `paused` 来自 tosu 播放位置停滞的推断. 行号不变时也可能收到校时帧, 未附 `lyric` 数组时继续使用原列表.
 
 连接和重连时推送完整设置, 当前歌词整帧或 `setClear`, 加载状态和歌曲状态. `type: "setting"` 的 `setLyricState` 携带 `value: {bid,sid,generation,state}`, 其中 `state` 与 HTTP 的 `lyricState` 一致, 空闲时两个 ID 为 `null`. 自动候选就绪时发送 `setCandidatesReady`, 值为 `{bid,sid,generation}`, 既有候选也会随重连快照通知. 两个事件都只是刷新通知, 不通过 WS 写入或传输管理数据.

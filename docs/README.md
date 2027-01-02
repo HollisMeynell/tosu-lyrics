@@ -8,6 +8,7 @@
 
 - [前端技术栈与开发规范](frontend.md)
 - [后端技术栈与开发规范](backend.md)
+- [歌词源接入评估与时间精度](lyric-sources.md)
 - 业务文档：[架构](architecture.md)、[接口](api.md)、[数据表](data.md)。接口细节与文档不一致时先核对源码，再同步更新文档。
 
 ## 技术栈与服务边界
@@ -16,7 +17,7 @@
 | -------- | -------------------------------------------------------------------- | ------------------------------------------------------- |
 | 前端     | TypeScript、SolidJS、Solid Router、Vite、Tailwind CSS                | 歌词展示、控制台交互、调用管理接口、接收展示事件        |
 | 后端     | Rust 2024、Tokio、Salvo、SeaORM、SQLite                              | 播放状态接入、歌词获取与解析、持久化、HTTP/WS、资源服务 |
-| 外部服务 | tosu、网易云音乐、QQ 音乐                                            | 播放信息与在线歌词来源                                  |
+| 外部服务 | tosu, 网易云音乐, QQ 音乐, AMLL Hub, LRCLIB, 汽水音乐                 | 播放信息与在线歌词来源                                  |
 | 工程工具 | pnpm、Cargo、Prettier、ESLint、rustfmt、Clippy、just、GitHub Actions | 依赖管理、质量检查、构建与发布                          |
 
 仓库目录名含 `react`，但当前前端框架是 **SolidJS**；`package.json` 的名称为 `lyrics-solid`，不应引入 React 的组件或 Hooks 用法。

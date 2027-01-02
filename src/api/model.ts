@@ -1,5 +1,9 @@
 import type { FontShape, LyricMotion, Shadow } from "@/types/globalTypes";
-import type { LyricStateEvent, SongTicket } from "@/types/lyricTypes";
+import type {
+    LyricStateEvent,
+    SongTicket,
+    VocalTiming,
+} from "@/types/lyricTypes";
 interface WebsocketMessage {
     type: string;
 }
@@ -63,7 +67,7 @@ interface WebsocketSettingTypeMap {
     setCandidatesReady: SongTicket;
 }
 
-interface LyricLine {
+interface LyricLine extends VocalTiming {
     origin?: string;
     translation?: string;
 }

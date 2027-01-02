@@ -1,11 +1,10 @@
+import type { LyricLine } from "@/api/model";
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
 import type { LyricState, LyricTiming, SongTicket } from "@/types/lyricTypes";
 
-export interface LyricLineDto {
+export interface LyricLineDto extends LyricLine {
     time: number;
-    origin?: string;
-    translation?: string;
 }
 
 export interface SongDto {

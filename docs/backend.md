@@ -41,7 +41,7 @@ SeaORM 虽启用了 MySQL/PostgreSQL 驱动，当前迁移依赖只启用了 SQL
 | `src/database/entity/`     | SeaORM 实体、数据访问和旧数据迁移              |
 | `src/database/migration/`  | 有序 schema 迁移                               |
 | `src/osu_source/`          | tosu 播放信息接入                              |
-| `src/lyric/` / `source/`   | 歌词模型、解析和网易云/QQ 来源实现             |
+| `src/lyric/` / `source/`   | 歌词模型, 时间解析和各平台独立适配             |
 | `src/setting/`             | 展示设置初始化                                 |
 | `src/error.rs` / `util.rs` | 公共错误与工具                                 |
 | `lyric-macro/`             | 独立过程宏 crate                               |
@@ -77,11 +77,14 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 
 ## 歌词匹配
 
-- 自动匹配和控制台搜索并发查询 QQ 音乐与网易云音乐, 各自按歌曲 ID 去重后合并排序. 使用 tosu 的原文与罗马字标题和歌手名, 可选的 [beatmap.source](https://github.com/tosuapp/tosu/pull/582/files) 与平台专辑名只用于加分. 不读取音频内容做特征分析.
-- 自动选词保留时长硬条件: 已知音频时长时, 差值不超过 8000 ms 加 20 分, 超过 8000 ms 且不超过 15000 ms 加 10 分, 超过 15000 ms 不采用. 时长未知时不按时长过滤或加分. 其他分数不能抵消时长限制.
+- 自动匹配和控制台搜索并发查询 QQ 音乐, 网易云音乐, AMLL Hub, LRCLIB 和汽水音乐, 各自按歌曲 ID 去重后合并排序. 新来源在 `lyric/source/` 下单独建文件并在 `static_source!` 中注册, 见[来源评估](lyric-sources.md).
+- 匹配使用 tosu 的原文与罗马字标题和歌手名, 可选的 [beatmap.source](https://github.com/tosuapp/tosu/pull/582/files) 与平台专辑名只用于加分. 不读取音频内容做特征分析.
+- 双方曲长已知时, 差值不超过 8000 ms 加 20 分, 超过 8000 ms 且不超过 15000 ms 加 10 分, 超过 15000 ms 不采用. 任一曲长未知时均不加时长分. 候选缺少曲长时, 自动采用要求标题满分且歌手命中. 若音频长度已知, 末行起点不能晚于音频结尾 15000 ms 以上. 不用末行时间代替曲长.
 - 短标题不凭子串或冲突的歌手名自动命中. TV Size, TV Ver. 等别名归为同一版本, 显式指定版本时排除不匹配的候选. 手动搜索保留所有候选以便预览和绑定.
 - 自动取词每个平台最多尝试 3 个候选, 每批最多 2 个. 忽略署名和无歌词提示后, 检查正文行数, 重复程度, 时间跨度和越界情况. 这些检查不改变手动选择, 上传和缓存中的歌词内容.
 - 搜索和取词共用 8 个 HTTP 并发许可, 单次请求超时 5 秒. 自动取词, 预览, 翻译检查和应用来源按平台与歌曲 ID 共享在途请求和解析结果. 最多保留 128 项, 成功后有效 60 秒, 失败可重试, 不把平台故障当成无歌词.
+- 上游 429 或 503 按平台暂停请求, 等待 `Retry-After` 指定的秒数并加少量随机延迟. LRCLIB 发送应用标识, 串行请求并间隔 250 ms. LRCLIB 和汽水音乐每次最多搜索两组关键词.
+- AMLL 读取结构化 TTML 预览并略过背景声部. 网易云 YRC 的词起点相对音频, 汽水音乐的词偏移相对行起点. LRCLIB 的 Lyricsfile 是 YAML, 不能用现有 JSON 解析器读取, 因此直接依赖锁文件已有的 `yaml-rust2`. 只读 1.0, 限 1 MiB 和 16 层, 拒绝别名, 失败时退回同步 LRC.
 
 ## 服务与配置边界
 

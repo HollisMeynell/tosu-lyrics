@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::lyric::LyricLine;
-use crate::model::shared::LyricTiming;
+use crate::model::shared::{LyricLineData, LyricTiming};
 use crate::osu_source::OsuSongInfo;
 use crate::service::lyric_content_service::Candidate;
 
@@ -32,18 +32,15 @@ impl From<&OsuSongInfo> for SongDto {
 #[serde(rename_all = "camelCase")]
 pub struct LyricLineDto {
     pub time: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub translation: Option<String>,
+    #[serde(flatten)]
+    pub line: LyricLineData,
 }
 
 impl From<&LyricLine> for LyricLineDto {
     fn from(line: &LyricLine) -> Self {
         Self {
             time: (line.time * 1000.0).round() as i64,
-            origin: line.origin.clone(),
-            translation: line.translation.clone(),
+            line: LyricLineData::at_speed(line, 1.0),
         }
     }
 }

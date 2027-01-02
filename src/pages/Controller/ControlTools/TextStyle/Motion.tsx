@@ -140,6 +140,9 @@ export default function Motion(props: MotionProps) {
                         disabled={props.disabled}
                         commit={(staggerMs) => commit({ staggerMs })}
                     />
+                    <span class="text-xs text-gray-500">
+                        有逐词时间时跟随原唱, 不使用固定间隔.
+                    </span>
                 </Show>
             </div>
             <div class="flex items-center gap-5 border-t border-[var(--edge)] pt-3">
