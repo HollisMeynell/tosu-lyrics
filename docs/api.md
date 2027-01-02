@@ -78,9 +78,11 @@
 | `transition` | `scroll` 上滚, `slideLeft` 左滚, `slideRight` 右滚, `fade` 淡入淡出, `none` 无 | `scroll` |
 | `easing` | `smooth` 平滑, `easeOut` 缓出, `linear` 匀速, `spring` 回弹 | `smooth` |
 | `durationMs` | 切换时长, 100~1200 ms | `300` |
-| `character` | `none` 关闭, `typewriter` 打字, `rise` 浮现, `pop` 弹跳 | `none` |
+| `character` | 主歌词逐字效果: `none` 关闭, `typewriter` 打字, `rise` 浮现, `pop` 弹跳, `slide` 从右向左滑入, `roll` 滑入时逆时针旋转一圈 | `none` |
+| `slideEasing` | `slide` 和 `roll` 共用的滑入曲线, 取值同 `easing`, 与换行曲线独立 | `smooth` |
 | `staggerMs` | 没有可用逐词时间时的逐字间隔, 0~200 ms, 0 自动分配 | `0` |
-| `progress` | 是否给当前主歌词显示进度色 | `false` |
+| `progress` | 是否显示当前行的进度色 | `false` |
+| `progressTarget` | `main` 仅主歌词, `secondary` 仅副歌词. 副歌词隐藏或缺失时不回退到主歌词 | `main` |
 | `progressColor` | `#rgb`, `#rgba`, `#rrggbb` 或 `#rrggbbaa` | `#ff8cc6` |
 
 ---

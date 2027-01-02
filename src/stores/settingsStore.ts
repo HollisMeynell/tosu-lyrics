@@ -15,8 +15,10 @@ export const DEFAULT_MOTION: LyricMotion = {
     easing: "smooth",
     durationMs: 300,
     character: "none",
+    slideEasing: "smooth",
     staggerMs: 0,
     progress: false,
+    progressTarget: "main",
     progressColor: "#ff8cc6",
 };
 

@@ -52,8 +52,10 @@ export default function ControllerPreview(props: { allowSample: boolean }) {
                 setPreview(nextLine(advance(frame.index)));
             } else if (
                 value.character !== before.character ||
+                value.slideEasing !== before.slideEasing ||
                 value.staggerMs !== before.staggerMs ||
-                value.progress !== before.progress
+                value.progress !== before.progress ||
+                value.progressTarget !== before.progressTarget
             ) {
                 setPreview(nextLine(frame.index));
             }

@@ -1,6 +1,13 @@
 import type { AlignType } from "@/types/globalTypes";
 import type { LineTiming } from "@/types/lyricTypes";
 
+export const LYRIC_CURVES = {
+    smooth: "cubic-bezier(.4,0,.2,1)",
+    easeOut: "cubic-bezier(.16,1,.3,1)",
+    linear: "linear",
+    spring: "cubic-bezier(.24,1.35,.4,1)",
+};
+
 export function elapsedMs(timing: LineTiming, now = performance.now()) {
     return timing.elapsed + (timing.paused ? 0 : now - timing.receivedAt);
 }

@@ -32,15 +32,9 @@ import {
     visibleSideCount,
     windowLineCount,
 } from "@/utils/lyricLines";
+import { LYRIC_CURVES } from "@/utils/lyricScroll";
 import LyricText from "./LyricText";
 import "./LyricsBox.css";
-
-const CURVES = {
-    smooth: "cubic-bezier(.4,0,.2,1)",
-    easeOut: "cubic-bezier(.16,1,.3,1)",
-    linear: "linear",
-    spring: "cubic-bezier(.24,1.35,.4,1)",
-};
 
 const BLINK_FRAME: LyricFrame = {
     lines: [
@@ -71,8 +65,18 @@ interface PageProps {
 const LyricPage: Component<PageProps> = (props) => {
     // 上下各保留一行, 滚动时复用原有节点, 不渲染整首歌.
     const start = () => Math.max(0, props.frame.index - props.side - 1);
-    const rows = () =>
-        props.frame.lines.slice(start(), props.frame.index + props.side + 2);
+    const rows = () => {
+        const { index, lines, timing } = props.frame;
+        // 前奏和首句共用行号 0, 逐字入场前不能先显示整句.
+        if (
+            index === 0 &&
+            !timing &&
+            !props.reduced &&
+            motion().character !== "none"
+        )
+            return [];
+        return lines.slice(start(), index + props.side + 2);
+    };
 
     return (
         <ul
@@ -83,13 +87,13 @@ const LyricPage: Component<PageProps> = (props) => {
             <For each={rows()}>
                 {(line, offset) => {
                     const index = () => start() + offset();
+                    const translatedMain = () =>
+                        useTranslationAsMain() && !!line.origin && !!line.main;
                     const main = () =>
-                        useTranslationAsMain()
-                            ? line.main || line.origin || ""
-                            : line.origin || line.main;
+                        translatedMain() ? line.main : line.origin || line.main;
                     const second = () =>
                         showSecond() && line.origin && line.main
-                            ? useTranslationAsMain()
+                            ? translatedMain()
                                 ? line.origin
                                 : line.main
                             : undefined;
@@ -123,9 +127,7 @@ const LyricPage: Component<PageProps> = (props) => {
                             <LyricText
                                 text={main()}
                                 words={
-                                    line.origin && useTranslationAsMain()
-                                        ? undefined
-                                        : line.words
+                                    translatedMain() ? undefined : line.words
                                 }
                                 timing={timing()}
                                 reduced={props.reduced}
@@ -135,6 +137,11 @@ const LyricPage: Component<PageProps> = (props) => {
                                     <LyricText
                                         secondary
                                         text={text()}
+                                        words={
+                                            translatedMain()
+                                                ? line.words
+                                                : undefined
+                                        }
                                         timing={timing()}
                                         reduced={props.reduced}
                                     />
@@ -275,7 +282,7 @@ const LyricsBox: Component<LyricsBoxProps> = (props) => {
                         : alignment() === "right"
                           ? "flex-end"
                           : "center",
-                "--lyric-curve": CURVES[motion().easing],
+                "--lyric-curve": LYRIC_CURVES[motion().easing],
                 "--lyric-duration": `${duration()}ms`,
                 "--lyric-progress": motion().progressColor,
                 "--lyric-sub-height": `${fontSize().second * 1.1}em`,

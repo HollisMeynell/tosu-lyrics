@@ -31,6 +31,13 @@ const characters = [
     { key: "打字", value: "typewriter" },
     { key: "浮现", value: "rise" },
     { key: "弹跳", value: "pop" },
+    { key: "滑入", value: "slide" },
+    { key: "滚入", value: "roll" },
+] as const;
+
+const progressTargets = [
+    { key: "主歌词", value: "main" },
+    { key: "副歌词", value: "secondary" },
 ] as const;
 
 interface MotionProps {
@@ -130,6 +137,23 @@ export default function Motion(props: MotionProps) {
                         void commit({ character })
                     }
                 />
+                <Show
+                    when={
+                        motion().character === "slide" ||
+                        motion().character === "roll"
+                    }
+                >
+                    <h2 class="font-medium">滑入曲线</h2>
+                    <ToggleNSwitch
+                        label="滑入曲线"
+                        options={curves}
+                        disabled={props.disabled}
+                        selectedValue={motion().slideEasing}
+                        onUpdateSelectedValue={(slideEasing) =>
+                            void commit({ slideEasing })
+                        }
+                    />
+                </Show>
                 <Show when={motion().character !== "none"}>
                     <TimingSlider
                         label="逐字间隔"
@@ -163,6 +187,25 @@ export default function Motion(props: MotionProps) {
                     onUpdateModelValue={(progress) => void commit({ progress })}
                 />
             </div>
+            <Show when={motion().progress}>
+                <div class="grid gap-2">
+                    <h2 class="font-medium">着色位置</h2>
+                    <ToggleNSwitch
+                        label="着色位置"
+                        options={progressTargets}
+                        disabled={props.disabled}
+                        selectedValue={motion().progressTarget}
+                        onUpdateSelectedValue={(progressTarget) =>
+                            void commit({ progressTarget })
+                        }
+                    />
+                    <Show when={motion().progressTarget === "secondary"}>
+                        <span class="text-xs text-gray-500">
+                            副歌词隐藏或缺失时不着色.
+                        </span>
+                    </Show>
+                </div>
+            </Show>
         </section>
     );
 }

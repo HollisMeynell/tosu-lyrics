@@ -12,7 +12,11 @@ import {
 } from "@/stores/settingsStore";
 import type { LineTiming, LyricWord } from "@/types/lyricTypes";
 import { resolveFamily } from "@/utils/fonts";
-import { followLongLine, syncAnimation } from "@/utils/lyricScroll";
+import {
+    followLongLine,
+    LYRIC_CURVES,
+    syncAnimation,
+} from "@/utils/lyricScroll";
 
 const segmenter =
     typeof Intl.Segmenter === "function"
@@ -70,6 +74,20 @@ function splitGlyphs(
     return glyphs;
 }
 
+const slideIn = (turns: number) => [
+    {
+        opacity: 0,
+        transform: "translateX(3em) rotate(0turn)",
+        transformOrigin: "center",
+    },
+    { opacity: 1, offset: 0.2 },
+    {
+        opacity: 1,
+        transform: `translateX(0) rotate(${turns}turn)`,
+        transformOrigin: "center",
+    },
+];
+
 const entrance = {
     typewriter: [{ opacity: 0 }, { opacity: 1 }],
     rise: [
@@ -81,6 +99,8 @@ const entrance = {
         { opacity: 1, transform: "scale(1.1)", offset: 0.65 },
         { opacity: 1, transform: "scale(1)" },
     ],
+    slide: slideIn(0),
+    roll: slideIn(-1),
 };
 
 function sweep(
@@ -109,8 +129,13 @@ export default function LyricText(props: LyricTextProps) {
     let box!: HTMLParagraphElement;
     let ink!: HTMLSpanElement;
     const kind = props.secondary ? "second" : "first";
-    const active = () => !props.secondary && !!props.timing;
-    const progress = createMemo(() => active() && motion().progress);
+    const target = props.secondary ? "secondary" : "main";
+    const progress = createMemo(
+        () =>
+            !!props.timing &&
+            motion().progress &&
+            motion().progressTarget === target
+    );
     const style = () => {
         const shape = fontShape()[kind];
         const shade = shadow()[kind];
@@ -134,12 +159,15 @@ export default function LyricText(props: LyricTextProps) {
         };
     };
     const character = createMemo(() =>
-        active() && !props.reduced ? motion().character : "none"
+        !props.secondary && props.timing && !props.reduced
+            ? motion().character
+            : "none"
     );
+    const slideEasing = createMemo(() => LYRIC_CURVES[motion().slideEasing]);
     const stagger = createMemo(() => motion().staggerMs);
     const glyphs = createMemo(() => {
         const timing = props.timing;
-        if (!timing || props.secondary) return [];
+        if (!timing) return [];
         const animate = character() !== "none";
         if (!animate && !(progress() && props.words?.length)) return [];
         return splitGlyphs(props.text, props.words, animate, timing.duration);
@@ -161,7 +189,7 @@ export default function LyricText(props: LyricTextProps) {
 
     createEffect(() => {
         const timing = props.timing;
-        if (!timing || props.secondary) return;
+        if (!timing) return;
         const mode = character();
         const parts = glyphs();
         const count = parts.length;
@@ -170,8 +198,12 @@ export default function LyricText(props: LyricTextProps) {
             return;
         }
 
+        const sliding = mode === "slide" || mode === "roll";
+        const easing = sliding ? slideEasing() : "cubic-bezier(.22,.8,.28,1)";
         const duration =
-            mode === "typewriter" ? 1 : Math.min(260, timing.duration * 0.25);
+            mode === "typewriter"
+                ? 1
+                : Math.min(sliding ? 400 : 260, timing.duration * 0.25);
         const maxStep =
             Math.max(0, timing.duration * 0.85 - duration) /
             Math.max(1, count - 1);
@@ -182,7 +214,7 @@ export default function LyricText(props: LyricTextProps) {
                 const animation = node.animate(entrance[mode], {
                     delay: part.startMs ?? step * index,
                     duration: Math.min(duration, part.durationMs ?? duration),
-                    easing: "cubic-bezier(.22,.8,.28,1)",
+                    easing,
                     fill: "both",
                 });
                 syncAnimation(animation, timing);

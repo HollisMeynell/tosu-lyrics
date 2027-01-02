@@ -3,13 +3,17 @@ export type AlignType = "left" | "center" | "right";
 /** 主 / 副一对值，与后端 `Pair<T>` 对应 */
 export type Pair<T> = { first: T; second: T };
 
+type MotionEasing = "smooth" | "easeOut" | "linear" | "spring";
+
 export type LyricMotion = {
     transition: "scroll" | "slideLeft" | "slideRight" | "fade" | "none";
-    easing: "smooth" | "easeOut" | "linear" | "spring";
+    easing: MotionEasing;
     durationMs: number;
-    character: "none" | "typewriter" | "rise" | "pop";
+    character: "none" | "typewriter" | "rise" | "pop" | "slide" | "roll";
+    slideEasing: MotionEasing;
     staggerMs: number;
     progress: boolean;
+    progressTarget: "main" | "secondary";
     progressColor: string;
 };
 

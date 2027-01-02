@@ -109,8 +109,10 @@ pub struct MotionSettings {
     pub easing: String,
     pub duration_ms: u16,
     pub character: String,
+    pub slide_easing: String,
     pub stagger_ms: u16,
     pub progress: bool,
+    pub progress_target: String,
     pub progress_color: String,
 }
 
@@ -121,8 +123,10 @@ impl Default for MotionSettings {
             easing: "smooth".into(),
             duration_ms: 300,
             character: "none".into(),
+            slide_easing: "smooth".into(),
             stagger_ms: 0,
             progress: false,
+            progress_target: "main".into(),
             progress_color: "#ff8cc6".into(),
         }
     }
@@ -135,8 +139,10 @@ pub struct MotionPatch {
     pub easing: Option<String>,
     pub duration_ms: Option<u16>,
     pub character: Option<String>,
+    pub slide_easing: Option<String>,
     pub stagger_ms: Option<u16>,
     pub progress: Option<bool>,
+    pub progress_target: Option<String>,
     pub progress_color: Option<String>,
 }
 
@@ -154,11 +160,17 @@ impl MotionSettings {
         if let Some(value) = patch.character {
             self.character = value;
         }
+        if let Some(value) = patch.slide_easing {
+            self.slide_easing = value;
+        }
         if let Some(value) = patch.stagger_ms {
             self.stagger_ms = value;
         }
         if let Some(value) = patch.progress {
             self.progress = value;
+        }
+        if let Some(value) = patch.progress_target {
+            self.progress_target = value;
         }
         if let Some(value) = patch.progress_color {
             self.progress_color = value;
@@ -172,17 +184,19 @@ impl MotionSettings {
         ) {
             return Err(invalid("不支持的歌词切换方式"));
         }
-        if !matches!(
-            self.easing.as_str(),
-            "smooth" | "easeOut" | "linear" | "spring"
-        ) {
-            return Err(invalid("不支持的动画曲线"));
+        for easing in [&self.easing, &self.slide_easing] {
+            if !matches!(easing.as_str(), "smooth" | "easeOut" | "linear" | "spring") {
+                return Err(invalid("不支持的动画曲线"));
+            }
         }
         if !matches!(
             self.character.as_str(),
-            "none" | "typewriter" | "rise" | "pop"
+            "none" | "typewriter" | "rise" | "pop" | "slide" | "roll"
         ) {
             return Err(invalid("不支持的逐字效果"));
+        }
+        if !matches!(self.progress_target.as_str(), "main" | "secondary") {
+            return Err(invalid("不支持的进度着色位置"));
         }
         if !(100..=1200).contains(&self.duration_ms) || self.stagger_ms > 200 {
             return Err(invalid("切换时长须为 100~1200 ms, 逐字间隔须为 0~200 ms"));

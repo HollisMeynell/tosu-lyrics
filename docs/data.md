@@ -11,7 +11,7 @@
 | `lyric_block` | 黑名单, `bid` / `sid` / `title` 三种作用域 | 用户数据 |
 | `config` | 展示设置 JSON 和 `cache_ttl_hours` | 用户数据 |
 
-歌词动画保存在 `config` 表的 `settings` JSON 内, 字段为 `motion`. 旧设置缺少该字段时使用 300 ms 平滑上滚, 默认关闭逐字和进度着色. 无需迁移数据表, 不修改已有歌词缓存或来源绑定.
+歌词动画保存在 `config` 表的 `settings` JSON 内, 字段为 `motion`. 旧设置缺少该字段时使用 300 ms 平滑上滚, 默认关闭逐字和进度着色. 已有 `motion` 缺少 `slideEasing` 或 `progressTarget` 时分别使用 `smooth` 和 `main`, 保留其他设置. 无需迁移数据表, 不修改已有歌词缓存或来源绑定.
 
 `lyric_cache` 的行 JSON 保留以秒计的原始 `time`, 可选 `durationMs` 和 `words` 以毫秒计, 词起点相对行起点. 不存倍速和偏移换算结果. 旧缓存缺少这些字段时仍按行展示, 重新获取后才可能有逐词时间.
 
