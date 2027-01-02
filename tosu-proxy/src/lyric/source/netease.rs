@@ -1,8 +1,7 @@
-use super::{CLIENT, LyricResult, LyricSource, SongInfo};
+use super::{CLIENT, LyricResult, LyricSource, SongInfo, fetch::request_json};
 use crate::error::{Error, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
-use tracing::warn;
 
 const NETEASE_API_BASE: &str = "https://music.163.com/api";
 
@@ -44,6 +43,10 @@ struct NeteaseLyricResponse {
     #[serde(default)]
     #[serde(rename = "pureMusic")]
     pure_music: bool,
+    #[serde(default, rename = "nolyric")]
+    no_lyric: bool,
+    #[serde(default)]
+    uncollected: bool,
     code: i32,
     #[serde(default)]
     lrc: Option<LyricItem>,
@@ -74,7 +77,8 @@ impl NeteaseLyricSource {
     fn lyric_url(song_id: &str) -> String {
         format!(
             "{}/song/lyric?id={}&lv=1&kv=1&tv=-1",
-            NETEASE_API_BASE, song_id
+            NETEASE_API_BASE,
+            percent_encoding::utf8_percent_encode(song_id, percent_encoding::NON_ALPHANUMERIC)
         )
     }
 }
@@ -87,16 +91,13 @@ impl LyricSource for NeteaseLyricSource {
 
     async fn search_music(&self, title: &str) -> Result<Vec<SongInfo>> {
         let url = Self::search_url(title);
-        let response = CLIENT.get(&url).send().await?;
-
-        if !response.status().is_success() {
-            return Ok(vec![]);
-        }
-
-        let result: NeteaseResponse = response.json().await?;
+        let result: NeteaseResponse = request_json(self.name(), CLIENT.get(&url)).await?;
 
         if result.code != 200 {
-            return Ok(vec![]);
+            return Err(Error::SourceUnavailable(format!(
+                "Netease 搜索失败: {}",
+                result.code
+            )));
         }
 
         let song_list = result
@@ -122,44 +123,24 @@ impl LyricSource for NeteaseLyricSource {
 
     async fn fetch_lyrics(&self, song_id: &str) -> Result<LyricResult> {
         let url = Self::lyric_url(song_id);
-        let response = match CLIENT.get(&url).send().await {
-            Ok(response) => response,
-            Err(e) => {
-                warn!("Netease 歌词获取失败: {}", e);
-                return Ok(LyricResult::new());
-            }
-        };
-
-        let status = response.status();
-        if !status.is_success() {
-            let e = response.text().await.unwrap_or_else(|e| format!("{e:?}"));
-            warn!("Netease 歌词请求失败: {status}, {e}");
-            return Ok(LyricResult::new());
-        }
-
-        let result: NeteaseLyricResponse = match response.json().await {
-            Ok(result) => result,
-            Err(e) => {
-                warn!("Netease 歌词响应解析失败: {}", e);
-                return Ok(LyricResult::new());
-            }
-        };
+        let result: NeteaseLyricResponse = request_json(self.name(), CLIENT.get(&url)).await?;
 
         if result.code != 200 {
-            warn!("Netease API 错误: {}", result.code);
-            return Ok(LyricResult::new());
+            return Err(Error::SourceUnavailable(format!(
+                "Netease 取词失败: {}",
+                result.code
+            )));
         }
 
-        if result.pure_music {
-            return Ok(LyricResult::new());
+        if result.pure_music || result.no_lyric || result.uncollected {
+            return Err(Error::NoLyrics);
         }
-
-        let lyric = result.lrc.map(|item| item.lyric).filter(|s| !s.is_empty());
-
-        let trans = result
-            .tlyric
-            .map(|item| item.lyric)
-            .filter(|s| !s.is_empty());
-        Ok(LyricResult { lyric, trans })
+        if result.lrc.is_none() && result.tlyric.is_none() {
+            return Err(Error::SourceUnavailable("Netease 响应缺少歌词字段".into()));
+        }
+        LyricResult::new(
+            result.lrc.map(|item| item.lyric),
+            result.tlyric.map(|item| item.lyric),
+        )
     }
 }

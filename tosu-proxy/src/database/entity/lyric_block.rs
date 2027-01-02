@@ -1,7 +1,7 @@
 use crate::database::database;
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveValue, ColumnTrait, QueryFilter, QueryOrder};
+use sea_orm::{ActiveValue, ColumnTrait, Condition, QueryFilter, QueryOrder};
 
 type Res<T> = crate::error::Result<T>;
 
@@ -49,6 +49,14 @@ impl Entity {
         Ok(Self::find_by_id(id).one(database()).await?)
     }
 
+    pub(super) async fn get_rule(scope: &str, value: &str) -> Res<Option<Model>> {
+        Ok(Self::find()
+            .filter(Column::Scope.eq(scope))
+            .filter(Column::Value.eq(value))
+            .one(database())
+            .await?)
+    }
+
     pub async fn upsert(
         scope: &str,
         value: &str,
@@ -57,12 +65,12 @@ impl Entity {
         reason: &str,
     ) -> Res<Model> {
         if !is_valid_scope(scope) {
-            return Err(crate::error::Error::Runtime(format!(
+            return Err(crate::error::Error::InvalidParam(format!(
                 "未知的屏蔽作用域: {scope}"
             )));
         }
         if value.trim().is_empty() {
-            return Err(crate::error::Error::Runtime(
+            return Err(crate::error::Error::InvalidParam(
                 "屏蔽作用域取值不能为空".into(),
             ));
         }
@@ -88,10 +96,7 @@ impl Entity {
             .exec(database())
             .await?;
 
-        Self::find()
-            .filter(Column::Scope.eq(scope))
-            .filter(Column::Value.eq(value))
-            .one(database())
+        Self::get_rule(scope, value)
             .await?
             .ok_or(crate::error::Error::Impossible)
     }
@@ -140,31 +145,22 @@ impl Entity {
     }
 
     pub async fn is_blocked(bid: i64, sid: i64, title: &str) -> Res<Option<Model>> {
-        let all = Self::list_all().await?;
-        let bid_s = bid.to_string();
-        let sid_s = sid.to_string();
-
-        if let Some(m) = all
-            .iter()
-            .find(|m| m.scope == SCOPE_BID && m.value == bid_s)
-        {
-            return Ok(Some(m.clone()));
-        }
-        if let Some(m) = all
-            .iter()
-            .find(|m| m.scope == SCOPE_SID && m.value == sid_s)
-        {
-            return Ok(Some(m.clone()));
-        }
-        let title_hit = if title.is_empty() {
-            None
-        } else {
-            all.iter()
-                .find(|m| m.scope == SCOPE_TITLE && m.value == title)
+        let rule = |scope: &'static str, value: &str| {
+            Condition::all()
+                .add(Column::Scope.eq(scope))
+                .add(Column::Value.eq(value))
         };
-        if let Some(m) = title_hit {
-            return Ok(Some(m.clone()));
+        let mut any = Condition::any()
+            .add(rule(SCOPE_BID, &bid.to_string()))
+            .add(rule(SCOPE_SID, &sid.to_string()));
+        if !title.is_empty() {
+            any = any.add(rule(SCOPE_TITLE, title));
         }
-        Ok(None)
+        let matches = Self::find().filter(any).all(database()).await?;
+        Ok(matches.into_iter().min_by_key(|m| match m.scope.as_str() {
+            SCOPE_BID => 0,
+            SCOPE_SID => 1,
+            _ => 2,
+        }))
     }
 }

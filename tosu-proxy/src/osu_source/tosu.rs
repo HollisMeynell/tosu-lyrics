@@ -1,23 +1,16 @@
-use std::sync::atomic::{AtomicI64, Ordering};
-
-use crate::error::Error;
+use super::{OsuSongInfo, OsuSource, OsuState};
 use crate::model::tosu_types::TosuApi;
-use crate::osu_source::OsuSource;
-use futures_util::stream::SplitStream;
-use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use futures_util::{FutureExt, SinkExt, StreamExt};
+use std::future::pending;
+use std::path::PathBuf;
 use tokio::sync::watch;
 use tokio::time::{Duration, sleep, timeout};
+use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, error, info, warn};
-
-type WebsocketRead = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
 
 pub struct TosuWebsocketClient {
     url: String,
-    bid: AtomicI64,
-    sid: AtomicI64,
     reconnect_delay_ms: u64,
     connection_timeout_ms: u64,
     heartbeat_timeout_ms: u64,
@@ -36,14 +29,7 @@ impl OsuSource for TosuWebsocketClient {
 
 impl TosuWebsocketClient {
     pub fn new(url: &str) -> Self {
-        Self {
-            url: url.to_string(),
-            bid: AtomicI64::default(),
-            sid: AtomicI64::default(),
-            reconnect_delay_ms: 1000,
-            connection_timeout_ms: 5000,
-            heartbeat_timeout_ms: 3000,
-        }
+        Self::with_config(url, 1000, 5000, 3000)
     }
 
     pub(super) fn with_config(
@@ -54,8 +40,6 @@ impl TosuWebsocketClient {
     ) -> Self {
         Self {
             url: url.to_string(),
-            bid: AtomicI64::default(),
-            sid: AtomicI64::default(),
             reconnect_delay_ms,
             connection_timeout_ms,
             heartbeat_timeout_ms,
@@ -64,171 +48,155 @@ impl TosuWebsocketClient {
 
     async fn connect_and_process(&self) {
         debug!("正在连接到 Tosu WebSocket: {}", self.url);
-
-        let connection_result = timeout(
+        let connection = timeout(
             Duration::from_millis(self.connection_timeout_ms),
             connect_async(&self.url),
         )
         .await;
-
-        let ws_result = match connection_result {
-            Ok(result) => result,
+        let (ws, _) = match connection {
+            Ok(Ok(ws)) => ws,
+            Ok(Err(err)) => {
+                error!("连接到 Tosu 失败: {err}");
+                return;
+            }
             Err(_) => {
                 error!("连接到 Tosu 超时 ({}ms)", self.connection_timeout_ms);
                 return;
             }
         };
-
-        if let Err(err) = ws_result {
-            error!("连接到 Tosu 失败: {}", err);
-            return;
-        }
-
-        let (ws_stream, _) = ws_result.unwrap();
         info!("已成功连接到 Tosu");
-
-        let (mut sender, receiver) = ws_stream.split();
-
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let (heartbeat_tx, mut heartbeat_rx) = watch::channel(false);
-
-        let heartbeat_timeout_ms = self.heartbeat_timeout_ms;
-
-        tokio::spawn(async move {
-            loop {
-                sleep(Duration::from_millis(1000)).await;
-
-                if sender.send(Message::Ping(vec![].into())).await.is_err() {
-                    warn!("无法发送心跳，连接可能已断开");
-                    let _ = shutdown_tx.send(true);
-                    break;
-                }
-
-                match timeout(
-                    Duration::from_millis(heartbeat_timeout_ms),
-                    heartbeat_rx.changed(),
-                )
-                .await
-                {
-                    Ok(Ok(_)) => {
-                        debug!("收到心跳响应");
-                        continue;
+        let (mut sender, mut receiver) = ws.split();
+        let (pong, mut heartbeat) = watch::channel(());
+        let (frames, latest) = watch::channel(None);
+        let read = async {
+            let mut identity = (0, 0);
+            let mut generation = 0_u64;
+            while let Some(message) = receiver.next().await {
+                match message {
+                    Ok(Message::Text(text)) => match TosuApi::try_from(text.as_str()) {
+                        Ok(data) => {
+                            let next = if data.beatmap.id == 0 {
+                                (0, 0)
+                            } else {
+                                (data.beatmap.id, data.beatmap.set)
+                            };
+                            if next != identity {
+                                identity = next;
+                                generation = generation.wrapping_add(1);
+                            }
+                            frames.send_replace(Some((generation, data)));
+                        }
+                        Err(err) => error!("无法解析 Tosu 消息: {err}"),
+                    },
+                    Ok(Message::Pong(_)) => {
+                        pong.send_replace(());
                     }
-                    _ => {
-                        warn!("心跳超时 ({}ms)，断开连接", heartbeat_timeout_ms);
-                        let _ = shutdown_tx.send(true);
+                    Ok(Message::Close(_)) => break,
+                    Err(err) => {
+                        warn!("Tosu 连接中断: {err}");
                         break;
                     }
+                    _ => {}
                 }
             }
-        });
-
-        tokio::select! {
-            _ = self.process_messages(receiver, heartbeat_tx) => {
-                debug!("消息处理循环已结束");
-            }
-            _ = shutdown_rx.changed() => {
-                debug!("收到关闭信号");
-            }
-        }
-
-        info!(
-            "WebSocket 连接断开，将在 {}ms 后重连",
-            self.reconnect_delay_ms
-        );
-    }
-
-    async fn process_messages(
-        &self,
-        mut receiver: WebsocketRead,
-        heartbeat_tx: watch::Sender<bool>,
-    ) {
-        while let Some(message_result) = receiver.next().await {
-            if message_result.is_err() {
-                let err = message_result.err().unwrap();
-                error!("WebSocket 读取错误: {}", err);
-                break;
-            }
-            let message = message_result.unwrap();
-
-            if !self.on_message(message, &heartbeat_tx).await {
-                break;
-            }
-        }
-    }
-
-    async fn on_message(&self, message: Message, heartbeat_tx: &watch::Sender<bool>) -> bool {
-        match message {
-            Message::Text(text) => {
-                let tosu_data = TosuApi::try_from(text.as_str());
-                match tosu_data {
-                    Ok(data) => {
-                        self.handle_tosu_message(data).await;
-                    }
-                    Err(err) => {
-                        error!("无法解析 Tosu 消息: {}", err);
-                        debug!("异常原始信息: \n{}", text.as_str())
-                    }
-                }
-            }
-            Message::Pong(_) => {
-                let _ = heartbeat_tx.send(true);
-            }
-            Message::Close(_) => {
-                info!("websocket 对方关闭");
-                return true;
-            }
-            _ => error!("websocket 收到无法处理的类型消息"),
-        }
-        true
-    }
-
-    async fn handle_tosu_message(&self, tosu_data: TosuApi) {
-        let bid = tosu_data.beatmap.id;
-        if bid == i64::default() {
-            if self.bid.swap(i64::default(), Ordering::SeqCst) != i64::default() {
-                self.sid.store(i64::default(), Ordering::SeqCst);
-                self.on_osu_state_change(super::OsuState::Clean).await;
-            }
-            return;
-        }
-
-        let sid = tosu_data.beatmap.set;
-        let now = tosu_data.beatmap.time.live;
-
-        let old_bid = self.bid.load(Ordering::SeqCst);
-        let old_sid = self.sid.load(Ordering::SeqCst);
-
-        if old_sid != sid || old_bid != bid {
-            self.update_song_info(tosu_data, bid, sid, now).await;
-        } else {
-            self.on_osu_state_change(super::OsuState::Time(now)).await;
-        }
-    }
-
-    async fn update_song_info(&self, mut tosu_data: TosuApi, bid: i64, sid: i64, now: i32) {
-        self.sid.store(sid, Ordering::SeqCst);
-        self.bid.store(bid, Ordering::SeqCst);
-
-        let length = crate::util::read_audio_length(tosu_data.audio_path())
-            .await
-            .unwrap_or_else(|e| {
-                error!("无法获取音频长度: {}", e);
-                -1
-            });
-
-        let info = super::OsuSongInfo {
-            bid,
-            sid,
-            length,
-            now,
-            artist: tosu_data.beatmap.artist.take().unwrap_or_default(),
-            artist_unicode: tosu_data.beatmap.artist_unicode.take().unwrap_or_default(),
-            title: tosu_data.beatmap.title.take().unwrap_or_default(),
-            title_unicode: tosu_data.beatmap.title_unicode.take().unwrap_or_default(),
-            source: tosu_data.beatmap.source.take().unwrap_or_default(),
         };
-
-        self.on_osu_state_change(super::OsuState::Song(info)).await;
+        let ping = async {
+            let limit = Duration::from_millis(self.heartbeat_timeout_ms);
+            loop {
+                sleep(Duration::from_secs(1)).await;
+                heartbeat.borrow_and_update();
+                if !matches!(
+                    timeout(limit, sender.send(Message::Ping(Default::default()))).await,
+                    Ok(Ok(()))
+                ) || !matches!(timeout(limit, heartbeat.changed()).await, Ok(Ok(())))
+                {
+                    warn!("Tosu 心跳失败");
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _ = read => {},
+            _ = ping => {},
+            _ = self.dispatch(latest) => {},
+        }
+        self.on_osu_state_change(OsuState::Clean).await;
     }
+
+    async fn dispatch(&self, mut frames: watch::Receiver<Option<(u64, TosuApi)>>) {
+        let mut active = 0;
+        let mut scan = pending().boxed();
+        loop {
+            tokio::select! {
+                change = frames.changed() => {
+                    if change.is_err() { return; }
+                    let event = {
+                        let current = frames.borrow_and_update();
+                        let Some((generation, data)) = current.as_ref() else { continue };
+                        let map = &data.beatmap;
+                        if active != *generation {
+                            active = *generation;
+                            if map.id == 0 {
+                                scan = pending().boxed();
+                                OsuState::Clean
+                            } else {
+                                scan = scan_audio(data.audio_path(), map.id, map.set).boxed();
+                                OsuState::Song(song_info(data))
+                            }
+                        } else if map.id != 0 {
+                            OsuState::Time(map.time.live)
+                        } else {
+                            continue;
+                        }
+                    };
+                    self.on_osu_state_change(event).await;
+                }
+                event = &mut scan => {
+                    scan = pending().boxed();
+                    // 即使中间的 B 帧被合并, A -> B -> A 也不能复用第一次 A 的结果.
+                    if frames.borrow().as_ref().is_some_and(|(generation, _)| *generation == active) {
+                        self.on_osu_state_change(event).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn song_info(data: &TosuApi) -> OsuSongInfo {
+    let map = &data.beatmap;
+    let display = |unicode: &Option<String>, fallback: &Option<String>| {
+        unicode
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .or(fallback.as_ref())
+            .cloned()
+            .unwrap_or_default()
+    };
+    OsuSongInfo {
+        bid: map.id,
+        sid: map.set,
+        length: -1,
+        now: map.time.live,
+        artist: map.artist.clone().unwrap_or_default(),
+        artist_unicode: display(&map.artist_unicode, &map.artist),
+        title: map.title.clone().unwrap_or_default(),
+        title_unicode: display(&map.title_unicode, &map.title),
+        source: map.source.clone().unwrap_or_default(),
+    }
+}
+
+async fn scan_audio(path: PathBuf, bid: i64, sid: i64) -> OsuState {
+    let length = match timeout(Duration::from_secs(3), crate::util::read_audio_length(path)).await {
+        Ok(Ok(length)) => length,
+        Ok(Err(err)) => {
+            warn!(bid, "无法获取音频长度: {err}");
+            -1
+        }
+        Err(_) => {
+            warn!(bid, "获取音频长度超时");
+            -1
+        }
+    };
+    OsuState::AudioLength { bid, sid, length }
 }

@@ -1,145 +1,89 @@
 use crate::config::{CONFIG_ENDPOINT_LYRIC, CONFIG_ENDPOINT_LYRIC_UPLOAD};
-use crate::error::Error;
+use crate::error::{Error, Result};
 use crate::lyric::Lyric;
-use crate::model::http::lyrics::{UploadLyricResponse, UploadSongInfo};
-use crate::server::response::{
-    CODE_INVALID_PARAM, CODE_NO_LYRIC, CODE_NO_SONG, CODE_SONG_CHANGED, render_error,
-};
-use crate::service::{LyricService, STALE_REQUEST, lyric_service};
-use salvo::http::StatusCode;
+use crate::model::http::lyrics::{DeleteSourceResponse, UploadLyricResponse, UploadSongInfo};
+use crate::service::{SongTicket, lyric_content_service as content};
 use salvo::prelude::*;
+use serde_json::{Value, json};
 
 const MAX_UPLOAD_BYTES: usize = 1024 * 1024;
 
-async fn read_payload(req: &mut Request) -> Result<Vec<u8>, (StatusCode, &'static str, String)> {
-    if let Some(file) = req.first_file().await {
-        return tokio::fs::read(file.path()).await.map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                CODE_INVALID_PARAM,
-                format!("读取上传文件失败: {e}"),
-            )
-        });
-    }
-    let payload = req.payload().await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            CODE_INVALID_PARAM,
-            format!("读取请求体失败: {e}"),
-        )
-    })?;
-    Ok(payload.to_vec())
+pub(super) fn song_query(req: &mut Request) -> Result<SongTicket> {
+    req.parse_queries()
+        .map_err(|_| Error::InvalidParam("请提供 bid, sid 和 generation".into()))
 }
 
-fn parse_upload(bytes: &[u8]) -> Result<Lyric, (StatusCode, &'static str, String)> {
-    if bytes.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            CODE_INVALID_PARAM,
-            "上传内容为空".into(),
-        ));
+async fn read_payload(req: &mut Request) -> Result<String> {
+    let multipart = req
+        .content_type()
+        .is_some_and(|mime| mime.type_() == "multipart");
+    let limit = MAX_UPLOAD_BYTES + if multipart { 64 * 1024 } else { 0 };
+    req.set_secure_max_size(limit);
+    if req
+        .header::<usize>("content-length")
+        .is_some_and(|len| len > limit)
+    {
+        return Err(Error::UploadTooLarge);
     }
+    let mut bytes = if multipart {
+        let file = req
+            .try_first_file()
+            .await
+            .map_err(|_| Error::InvalidParam("无法读取上传内容, 请检查文件和大小".into()))?
+            .ok_or_else(|| Error::InvalidParam("请上传 LRC 文件".into()))?;
+        tokio::fs::read(file.path()).await?
+    } else {
+        req.payload()
+            .await
+            .map_err(|_| Error::InvalidParam("读取上传内容失败".into()))?
+            .to_vec()
+    };
     if bytes.len() > MAX_UPLOAD_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            CODE_INVALID_PARAM,
-            format!("上传内容超过 {} 字节上限", MAX_UPLOAD_BYTES),
-        ));
+        return Err(Error::UploadTooLarge);
     }
-
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            CODE_INVALID_PARAM,
-            "歌词文件必须是 UTF-8 编码".to_string(),
-        )
-    })?;
-
-    let lyric = Lyric::parse(text, None, None).map_err(|e| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            CODE_NO_LYRIC,
-            format!("歌词解析失败: {e}"),
-        )
-    })?;
-
-    if lyric.get_lyrics().is_empty() {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            CODE_NO_LYRIC,
-            "文件里没有任何带时间标签的歌词行，不是有效的 LRC".into(),
-        ));
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        bytes.drain(..3);
     }
-
-    Ok(lyric)
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::InvalidParam("歌词文件必须是 UTF-8 编码".into()))?;
+    if text.trim().is_empty() {
+        return Err(Error::InvalidParam("上传内容为空".into()));
+    }
+    Ok(text)
 }
 
 #[handler]
-pub async fn upload_lyric(req: &mut Request, res: &mut Response) {
-    let Some(ident) = LyricService::now_ident().await else {
-        render_error(
-            res,
-            StatusCode::CONFLICT,
-            CODE_NO_SONG,
-            "当前没有播放中的歌曲，无法绑定歌词",
-        );
-        return;
-    };
+pub(super) async fn upload_lyric(req: &mut Request) -> Result<Json<UploadLyricResponse>> {
+    let target = song_query(req)?;
+    let request = content::begin_source(target).await?;
+    let text = read_payload(req).await?;
+    let (text, lyric) = Lyric::parse_upload(text).await?;
+    let lines = lyric.get_lyrics().len();
+    let title = content::upload(request, Some(text), lyric).await?;
+    Ok(Json(UploadLyricResponse {
+        ok: true,
+        lines,
+        song: UploadSongInfo {
+            bid: target.bid,
+            sid: target.sid,
+            title,
+        },
+    }))
+}
 
-    let bytes = match read_payload(req).await {
-        Ok(b) => b,
-        Err((status, code, message)) => {
-            render_error(res, status, code, message);
-            return;
-        }
-    };
-    let lyric = match parse_upload(&bytes) {
-        Ok(l) => l,
-        Err((status, code, message)) => {
-            render_error(res, status, code, message);
-            return;
-        }
-    };
-    let line_count = lyric.get_lyrics().len();
+#[handler]
+pub(super) async fn enable_upload(req: &mut Request) -> Result<Json<Value>> {
+    content::enable_upload(song_query(req)?).await?;
+    Ok(Json(json!({ "ok": true })))
+}
 
-    let sid = ident.sid;
-    match crate::service::LYRIC_SERVICE
-        .call(move |service| {
-            Box::pin(async move { service.apply_uploaded_lyric(sid, lyric).await })
-        })
-        .await
-    {
-        Ok(()) => res.render(Json(UploadLyricResponse {
-            ok: true,
-            lines: line_count,
-            song: UploadSongInfo {
-                bid: ident.bid,
-                sid: ident.sid,
-                title: ident.title,
-            },
-        })),
-        Err(err) if err.to_string().contains(STALE_REQUEST) => render_error(
-            res,
-            StatusCode::CONFLICT,
-            CODE_SONG_CHANGED,
-            "上传期间歌曲已切换，歌词已丢弃",
-        ),
-        Err(err) => render_error(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            err.to_string(),
-        ),
-    }
+#[handler]
+pub(super) async fn delete_upload(req: &mut Request) -> Result<Json<DeleteSourceResponse>> {
+    let removed = content::delete_upload(song_query(req)?).await?;
+    Ok(Json(DeleteSourceResponse { ok: true, removed }))
 }
 
 pub fn get_lyric_route() -> Router {
     Router::with_path(CONFIG_ENDPOINT_LYRIC)
         .push(Router::with_path(CONFIG_ENDPOINT_LYRIC_UPLOAD).post(upload_lyric))
-}
-
-#[allow(dead_code)]
-fn runtime_error(message: String) -> Error {
-    Error::Runtime(message)
 }

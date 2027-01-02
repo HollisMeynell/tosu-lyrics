@@ -55,6 +55,8 @@ tosu-proxy/static
 *.db
 *.db-journal
 *.db-wal
+*.db-shm
+admin-password.txt
 
 # Vite 分析报告
 stats.html

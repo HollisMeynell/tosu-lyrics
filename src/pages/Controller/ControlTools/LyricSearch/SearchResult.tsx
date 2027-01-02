@@ -14,11 +14,12 @@ const deltaView = (deltaMs: number) => {
     return { text: `${seconds}s`, cls: "text-red-600 dark:text-red-400" };
 };
 
-/**
- * 歌词状态标识：需加载（未检查）/ 无歌词（红字）/ 仅原文 / 有翻译。
- * 「仅原文」复用「有翻译」的绿色系但降低饱和度，与中性的「需加载」区分开。
- */
 const lyricBadge = (status: LyricStatus | undefined) => {
+    if (status === "unavailable")
+        return {
+            text: "暂不可用",
+            cls: "bg-yellow-100 dark:bg-yellow-900/40 text-yellow-700 dark:text-yellow-300",
+        };
     if (status === undefined)
         return {
             text: "需加载",
@@ -69,6 +70,8 @@ const SearchResult: Component<{
 
     const statusOf = (candidate: Candidate) =>
         c.lyricStatuses()[c.candidateId(candidate)];
+    const previewing = (candidate: Candidate) =>
+        c.previewTarget() === c.candidateId(candidate);
 
     const currentLength = () => c.current()?.song.length ?? 0;
 
@@ -92,7 +95,9 @@ const SearchResult: Component<{
                 <Button
                     class="px-4 py-1"
                     onClick={doSearch}
-                    disabled={c.searching()}
+                    disabled={
+                        c.searching() || (!keyword().trim() && !c.current())
+                    }
                 >
                     {c.searching()
                         ? "搜索中..."
@@ -150,41 +155,70 @@ const SearchResult: Component<{
                                 <span class="text-xs text-gray-500">
                                     {Math.round(candidate.length / 1000)}s
                                 </span>
-                                <span
-                                    class={`text-xs font-medium ${deltaView(candidate.durationDelta).cls}`}
-                                    title={
-                                        currentLength() > 0
-                                            ? `当前 ${Math.round(currentLength() / 1000)}s，候选 ${Math.round(candidate.length / 1000)}s`
-                                            : "当前没有在播歌曲"
-                                    }
-                                >
-                                    {deltaView(candidate.durationDelta).text}
-                                </span>
-                                <Show when={candidate.active}>
-                                    <span class="px-2 py-0.5 text-xs rounded bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300">
-                                        当前绑定
+                                <Show when={currentLength() > 0}>
+                                    <span
+                                        class={`text-xs font-medium ${deltaView(candidate.length - currentLength()).cls}`}
+                                        title={`当前 ${Math.round(currentLength() / 1000)}s, 候选 ${Math.round(candidate.length / 1000)}s`}
+                                    >
+                                        {
+                                            deltaView(
+                                                candidate.length -
+                                                    currentLength()
+                                            ).text
+                                        }
                                     </span>
                                 </Show>
-                                <Show
-                                    when={
-                                        c.previewTarget() ===
-                                        c.candidateId(candidate)
-                                    }
-                                >
-                                    <span class="px-2 py-0.5 text-xs rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-                                        预览中
+                                <Show when={c.isBound(candidate)}>
+                                    <span class="px-2 py-0.5 text-xs rounded bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300">
+                                        {c.current()?.uploadActive
+                                            ? "备用绑定"
+                                            : "当前绑定"}
                                     </span>
                                 </Show>
                                 <div class="flex flex-row gap-2 ml-auto">
                                     <Button
                                         class="px-3 py-1"
+                                        onClick={() => c.showPreview(candidate)}
+                                    >
+                                        {previewing(candidate)
+                                            ? "收起"
+                                            : "预览"}
+                                    </Button>
+                                    <Button
+                                        class="px-3 py-1"
                                         onClick={() => c.apply(candidate)}
-                                        disabled={c.saving()}
+                                        disabled={!c.canEdit()}
                                     >
                                         应用
                                     </Button>
                                 </div>
                             </div>
+                            <Show when={previewing(candidate)}>
+                                <div
+                                    class="max-h-48 overflow-y-auto text-sm wrap-anywhere space-y-2"
+                                    aria-live="polite"
+                                >
+                                    <For
+                                        each={
+                                            c.previews()[
+                                                c.candidateId(candidate)
+                                            ]?.lines
+                                        }
+                                        fallback="加载中..."
+                                    >
+                                        {(line) => (
+                                            <div>
+                                                <p>{line.origin}</p>
+                                                <Show when={line.translation}>
+                                                    <p class="text-gray-500">
+                                                        {line.translation}
+                                                    </p>
+                                                </Show>
+                                            </div>
+                                        )}
+                                    </For>
+                                </div>
+                            </Show>
                         </div>
                     )}
                 </For>

@@ -1,49 +1,10 @@
 // 功能: 面板-歌词搜索（关键词搜索 / 候选列表 / 应用来源）
-import { Show, createEffect, on, onMount } from "solid-js";
+import { Show } from "solid-js";
 import SearchResult from "./SearchResult";
 import { createLyricsContentController } from "@/hooks/useLyricsContent";
-import { lyrics, lyricLoading } from "@/stores/lyricStore";
 
 export default function LyricSearch() {
-    const controller = createLyricsContentController();
-
-    onMount(async () => {
-        // 先取当前歌曲身份，再加载候选：这样 loadStoredCandidates() 能直接拼出缓存 key，
-        // 不必自己再补拉一次 /api/lyrics/current —— 那会把"开始搜索"的时机推后。
-        await controller.loadCurrent();
-        void controller.loadStoredCandidates();
-    });
-
-    // 歌词列表变化（换歌 / 重新加载）后刷新当前歌曲身份，候选的防串歌校验依赖它。
-    // 复用页面已有的加载函数，不新增接口、也不轮询。
-    createEffect(
-        on(
-            () => lyrics(),
-            () => {
-                void controller.loadCurrent();
-            },
-            { defer: true }
-        )
-    );
-
-    // 候选列表完全跟随后端的候选状态，与主歌词是否匹配成功无关：
-    // - $name 由 true 表示「后端已开始处理新歌」（begin_song 广播）→ 立刻清空上一首候选，消除闪现；
-    // - 由 true 变 false 表示「后端这一轮搜索已结束」（load_plan 的所有出口都会广播）
-    //   → 此时 music_cache 已是最终结果，直接读取显示。匹配失败也会走这里，因此候选不会丢。
-    createEffect(
-        on(
-            () => lyricLoading(),
-            (loading) => {
-                if (loading) {
-                    controller.startCandidateRead();
-                    return;
-                }
-                // 只做一次兜底读取；**不**停止轮询（轮询改由"读到非空 / 切歌换代 / 安全上限"终止）
-                void controller.loadStoredCandidates();
-            },
-            { defer: true }
-        )
-    );
+    const controller = createLyricsContentController(true);
 
     return (
         <div class="flex flex-col gap-4">

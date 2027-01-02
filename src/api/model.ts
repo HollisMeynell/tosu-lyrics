@@ -1,4 +1,5 @@
 import type { FontShape, LyricMotion, Shadow } from "@/types/globalTypes";
+import type { LyricStateEvent, SongTicket } from "@/types/lyricTypes";
 interface WebsocketMessage {
     type: string;
 }
@@ -58,6 +59,8 @@ interface WebsocketSettingTypeMap {
     setMotion: LyricMotion;
     /** 歌词加载中 / 加载结束: 展示端的 `.` 提示据此显示与清除 */
     setLyricLoading: boolean;
+    setLyricState: LyricStateEvent;
+    setCandidatesReady: SongTicket;
 }
 
 interface LyricLine {

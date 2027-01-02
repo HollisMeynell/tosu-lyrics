@@ -14,8 +14,24 @@
 
 1. 下载 [tosu](https://github.com/tosuapp/tosu/releases) 并解压到任意目录（**无需运行 `tosu.exe`**）。
 2. 把 `tosu-lyrics.exe`（后端）放到 tosu 同目录。
-3. 运行 `tosu-lyrics.exe`，首次运行会自动生成 `config.json5` 与 `lyric.db`。
-4. 打开 `http://127.0.0.1:41280/lyrics` 即为展示页；控制台在同源的 `/lyrics/controller/*`。
+3. 运行 `tosu-lyrics.exe`, 首次运行会在程序同目录的 `lyrics/` 下创建 `config.json5`, `lyric.db` 和 `admin-password.txt`.
+4. 本机展示页为 `http://127.0.0.1:41280/lyrics`, 控制台为 `http://127.0.0.1:41280/lyrics/controller/content`.
+
+### 局域网访问
+
+- 默认监听 `0.0.0.0:41280`. 本机通过 `127.0.0.1` 或 `localhost` 打开控制台无需登录. 免登录要求 TCP 对端和请求主机均为回环地址, 不信任代理转发头.
+- 其他设备可扫描控制台的连接二维码, 或把上面的地址换成本机局域网 IP. 浏览器询问时输入用户名 `admin` 和 `lyrics/admin-password.txt` 中的密码. 在本机使用局域网 IP 也需要登录. 密码不会写入二维码或日志.
+- 首次生成 32 位随机字母数字密码. 要修改密码, 停止程序, 将文件内容换为单行 12-128 位可见 ASCII 字符 (不含空格), 再启动. 移走文件后重启会生成新密码. 文件不可读或密码无效时服务拒绝启动.
+- `/lyrics/controller` 及子页面和管理 API 需要认证. `/lyrics` 展示页, `/ws` 和字体列表及下载保持公开. 字体上传需要管理权限. 旧接口 `/api/audio/len` 即使有密码也仅限本机回环访问.
+- 管理请求请使用 IP, `localhost` 或配置的主机名, 浏览器请求须同源. 本机 Vite 开发代理可正常使用, 不要将其或改写 Host 为回环地址的本机代理开放到局域网.
+
+**HTTP Basic 不加密网络传输.** 仅在可信网络使用, 不要映射到公网或分享密码文件. 不需要局域网访问时可将 `server` 改为 `127.0.0.1`.
+
+### 上传歌词与升级
+
+控制台的歌词内容页可上传 UTF-8 LRC (最大 1 MiB). 同一谱面集的不同难度共享上传文件. 换源或恢复自动匹配只停用文件, 可随时重新启用. 清屏和清理缓存不会删除上传文件或来源绑定.
+
+旧版上传与联网歌词混存在缓存中, 无法可靠辨认. 升级前请备份运行目录, 升级后请重新上传需要长期保留的旧文件, 再清理缓存.
 
 ### 校准 Remix 歌词
 
@@ -25,27 +41,29 @@
 
 ```json5
 {
-    server: "127.0.0.1",
+    server: "0.0.0.0",
     log: "info",
     port: 41280,
     database: "sqlite://lyric.db?mode=rwc",
-    openConsole: true,
+    open_console: true,
     tosu: {
         url: "ws://127.0.0.1:24050/websocket/v2"
     },
     // 歌词缓存有效期（小时）。不填默认 30 天；填 0 表示不过期。
-    lyricCacheTtlHours: 720
+    lyric_cache_ttl_hours: 720
 }
 ```
 
 | 字段 | 说明 |
 |---|---|
-| `server` / `port` | 后端监听地址与端口（默认 `127.0.0.1:41280`） |
-| `log` | 日志级别：`trace` / `debug` / `info` / `warn` / `error` |
+| `server` / `port` | 后端监听地址与端口, 默认 `0.0.0.0:41280` |
+| `log` | `trace` / `debug` / `info` / `warn` / `error` / `off`, 缺省控制台 `info`, 文件 `warn` |
 | `database` | SQLite 连接串 |
-| `openConsole` | 启用自动打开浏览器进入控制台的行为 |
+| `open_console` | 自动打开浏览器进入控制台, 默认 `true` |
 | `tosu.url` | tosu 的 v2 WebSocket 地址 |
-| `lyricCacheTtlHours` | 歌词缓存 TTL，缺省 30 天，`0` 为不过期 |
+| `lyric_cache_ttl_hours` | 歌词缓存初始 TTL, 缺省 30 天, `0` 为不过期. 控制台设置后以数据库为准 |
+
+修改配置后重启生效. 旧写法 `openConsole` 和 `lyricCacheTtlHours` 仍可使用, 同一个字段只写一种形式.
 
 ## 在 OBS 中使用
 

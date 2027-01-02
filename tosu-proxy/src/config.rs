@@ -1,15 +1,15 @@
 use config::FileFormat;
 use nu_ansi_term::{Color, Style};
-use sea_orm::sqlx::types::chrono;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{IsTerminal, Read, stdin, stdout};
+use std::io::{IsTerminal, stdout};
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::{LazyLock, OnceLock};
 use std::time::Instant;
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber, error, info, warn};
+use tracing::{Event, Level, Subscriber, warn};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::ChronoLocal;
@@ -65,9 +65,18 @@ pub struct Config {
     pub log_level: Option<String>,
     pub port: u16,
     pub database: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "lyricCacheTtlHours",
+        alias = "lyriccachettlhours",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lyric_cache_ttl_hours: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        alias = "openConsole",
+        alias = "openconsole",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub open_console: Option<bool>,
     pub tosu: Option<TosuConfig>,
 }
@@ -95,7 +104,8 @@ const TOSU_COLOR: Color = Color::Fixed(12);
 const TIME_COLOR: Color = Color::Rgb(170, 170, 170);
 
 impl Config {
-    pub async fn init_logger(&self, mut warn_message: Vec<String>) {
+    pub fn init_logger(&self) -> Option<WorkerGuard> {
+        let mut warn_message = Vec::new();
         LOG_START.get_or_init(Instant::now);
 
         let level = self
@@ -119,20 +129,16 @@ impl Config {
                 }
             });
 
-        let log_dir = Path::new("logs");
-        if !log_dir.exists() && tokio::fs::create_dir_all(log_dir).await.is_err() {
-            warn_message.push("无法创建日志目录 'logs'".to_string());
-        }
-
-        let file_layer = if !log_dir.is_dir() {
-            warn_message.push("日志目录 'logs' 无法使用, 关闭文件输出".to_string());
-            None
-        } else {
-            let file_appender = tracing_appender::rolling::daily(log_dir, "lyric.app.log");
-            let (file_writer, _guard) = tracing_appender::non_blocking(file_appender);
-            std::mem::forget(_guard);
-
-            let file_layer = fmt::layer()
+        let (writer, guard) = RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("lyric.app.log")
+            .build("logs")
+            .inspect_err(|err| warn_message.push(format!("无法创建日志文件: {err}")))
+            .ok()
+            .map(tracing_appender::non_blocking)
+            .unzip();
+        let file_layer = writer.map(|file_writer| {
+            fmt::layer()
                 .with_timer(ChronoLocal::new("%Y-%m-%d %H:%M:%S%.3f".to_string()))
                 .with_target(false)
                 .with_thread_ids(true)
@@ -140,9 +146,8 @@ impl Config {
                 .with_line_number(true)
                 .with_ansi(false)
                 .with_writer(file_writer)
-                .with_filter(level.unwrap_or(LevelFilter::WARN));
-            Some(file_layer)
-        };
+                .with_filter(level.unwrap_or(LevelFilter::WARN))
+        });
 
         let console_layer = fmt::layer()
             .event_format(SourceFormat {
@@ -159,6 +164,7 @@ impl Config {
         for i in warn_message {
             warn!("{i}");
         }
+        guard
     }
 }
 
@@ -267,28 +273,13 @@ where
 }
 
 fn ansi_enabled() -> bool {
-    if !stdout().is_terminal() {
-        return false;
-    }
-
     #[cfg(windows)]
     {
-        nu_ansi_term::enable_ansi_support().is_ok()
+        stdout().is_terminal() && nu_ansi_term::enable_ansi_support().is_ok()
     }
     #[cfg(not(windows))]
     {
-        true
-    }
-}
-
-struct TimeFormat;
-
-impl fmt::time::FormatTime for TimeFormat {
-    fn format_time(&self, w: &mut Writer<'_>) -> std::fmt::Result {
-        let now = chrono::Utc::now();
-        now.format("%y-%m-%d %H:%M:%S").write_to(w)?;
-        let ms = now.timestamp_subsec_millis() / 100;
-        write!(w, ".{ms}")
+        stdout().is_terminal()
     }
 }
 
@@ -296,46 +287,19 @@ pub static GLOBAL_CONFIG: LazyLock<Config> = LazyLock::new(load_config);
 
 fn load_config() -> Config {
     let config_path = Path::new(CONFIG_PATH);
-    if !config_path.exists() {
-        return create_default_config(config_path);
+    if !config_path.try_exists().expect("无法检查 config.json5") {
+        let file = fs::File::create_new(config_path).expect("无法创建 config.json5");
+        let config = Config::default();
+        serde_json::to_writer_pretty(file, &config).expect("无法写入 config.json5");
+        return config;
     }
 
-    let config = config::Config::builder()
+    config::Config::builder()
         .add_source(config::File::new(CONFIG_PATH, FileFormat::Json5))
         .set_default("server", "0.0.0.0")
         .and_then(|b| b.set_default("port", 41280))
         .and_then(|b| b.set_default("database", "sqlite://lyric.db?mode=rwc"))
         .and_then(|b| b.build())
         .and_then(|c| c.try_deserialize::<Config>())
-        .expect("配置加载失败");
-
-    info!("配置加载成功");
-    config
-}
-
-fn create_default_config(config_path: &Path) -> Config {
-    let default_config = Config::default();
-
-    let config_str = match serde_json::to_string_pretty(&default_config) {
-        Ok(config_str) => config_str,
-        Err(err) => {
-            error!("无法序列化默认配置: {}", err);
-            return default_config;
-        }
-    };
-
-    info!("未找到配置文件, 正在生成默认配置, 请查看编辑后, 重启程序.");
-    if let Err(err) = fs::write(config_path, config_str) {
-        error!("无法创建配置文件: {}", err);
-        info!("继续使用内存中的默认配置");
-        return default_config;
-    }
-
-    info!("按任意键退出...");
-    default_config
-}
-
-fn wait_for_key_press() {
-    let mut buffer: [u8; 1] = [0; 1];
-    let _ = stdin().read_exact(&mut buffer);
+        .expect("配置加载失败")
 }

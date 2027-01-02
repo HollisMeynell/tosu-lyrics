@@ -9,6 +9,8 @@ pub struct StatusResponse {
     #[serde(flatten)]
     pub timing: LyricTiming,
     pub blocked: bool,
+    pub generation: u64,
+    pub lyric_state: crate::service::LyricState,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,24 +44,13 @@ impl StatusLyric {
         }
     }
 
-    pub fn empty(line_count: usize) -> Self {
+    pub fn empty(cleared: bool) -> Self {
         Self {
             loaded: false,
-            cleared: true,
-            line_count,
+            cleared,
+            line_count: 0,
             current: -1,
             next_time: -1,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CurrentSongResponse {
-    pub song: StatusSong,
-    #[serde(flatten)]
-    pub timing: LyricTiming,
-    pub current: i32,
-    pub next_time: i32,
-    pub lyric: Vec<crate::model::http::lyrics::LyricLineDto>,
 }

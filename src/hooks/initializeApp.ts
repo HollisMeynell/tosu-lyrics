@@ -20,7 +20,9 @@ import type { FontShape, Shadow } from "@/types/globalTypes";
 import {
     applyLyricEvent,
     clearLyrics,
+    setCandidatesReady,
     setLyricLoading,
+    setLyricStateEvent,
 } from "@/stores/lyricStore";
 import { lyricBlink } from "@/pages/LyricsBox";
 import { initializeDarkMode } from "@/stores/settingsStore";
@@ -112,6 +114,14 @@ const handleSettingBroadcast = (data: WebsocketSetting) => {
         }
         case "setClear": {
             clearLyrics();
+            break;
+        }
+        case "setLyricState": {
+            if (data.value) setLyricStateEvent(data.value);
+            break;
+        }
+        case "setCandidatesReady": {
+            if (data.value) setCandidatesReady(data.value);
             break;
         }
         case "setLyricLoading": {

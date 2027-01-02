@@ -1,12 +1,13 @@
 {
-  // 示例配置, 实际配置文件名为 config.json5 (P.S. 注意使用 .json5 后缀, 支持在 json 中注释
+  // 运行目录为程序同目录的 lyrics/, 配置文件名为 config.json5. 修改后重启生效.
 
   // 必选配置:
-  // 监听ip (如果你不懂此项的含义, 请保持 '0.0.0.0')
+  // 默认监听所有 IPv4 网卡. 仅本机使用时可改为 127.0.0.1.
+  // 局域网管理账号为 admin, 密码见运行目录的 admin-password.txt. 只在可信网络使用.
   "server": "0.0.0.0",
   // 监听端口
   "port": 41280,
-  // 数据库, 默认使用 sqlite, 同时支持 postgres 与 mysql (如果你不懂此项的含义, 请勿修改)
+  // SQLite 连接串, 相对路径以运行目录为准
   "database": "sqlite://lyric.db?mode=rwc",
   // 对接 tosu 的配置, 如果没有必要请不要修改默认设置
   "tosu": {
@@ -14,6 +15,9 @@
   },
 
   // 可选配置:
-  // 日志输出级别, 支持 error, warn, info, debug, trace
-  "log": "info",
+  // 日志级别支持 error, warn, info, debug, trace, off. 不填时控制台 info, 文件 warn.
+  // "log": "info",
+  "open_console": true,
+  // 缓存初始有效期, 单位小时. 0 为不过期, 控制台保存的设置优先.
+  "lyric_cache_ttl_hours": 720,
 }

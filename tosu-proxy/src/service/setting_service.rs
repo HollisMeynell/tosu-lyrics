@@ -13,8 +13,9 @@ pub async fn current_settings() -> LyricSettings {
 }
 
 pub async fn patch_settings(patch: LyricSettingsPatch) -> Result<(LyricSettings, Vec<SettingKey>)> {
-    let mut guard = global_setting().await.write().await;
-    let before = guard.clone();
+    static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _writer = WRITER.lock().await;
+    let before = current_settings().await;
     let next = before.with_patch(patch)?;
 
     if next == before {
@@ -23,10 +24,9 @@ pub async fn patch_settings(patch: LyricSettingsPatch) -> Result<(LyricSettings,
 
     next.save().await?;
 
-    *guard = next.clone();
-    drop(guard);
-
     let changed = before.changed_keys(&next);
+    let mut guard = global_setting().await.write().await;
+    *guard = next.clone();
     broadcast_settings(&next, &changed).await;
     Ok((next, changed))
 }
@@ -43,14 +43,22 @@ pub async fn broadcast_settings(settings: &LyricSettings, keys: &[SettingKey]) {
 }
 
 pub async fn send_settings_snapshot(session_key: &str) {
-    let settings = current_settings().await;
+    let settings = global_setting().await.read().await;
     for key in ALL_SETTING_KEYS {
         let mut payload = SettingPayload::new(key.ws_key().to_string());
         payload.value = Some(settings.key_value(key));
         ALL_SESSIONS
-            .send_message(&session_key, WebSocketMessage::Setting(payload).into())
+            .send_message(session_key, WebSocketMessage::Setting(payload).into())
             .await;
     }
+}
+
+pub fn keys_of(before: &LyricSettings, after: &LyricSettings) -> Vec<SettingKey> {
+    after.changed_keys(before)
+}
+
+pub fn key_value_of(settings: &LyricSettings, key: SettingKey) -> serde_json::Value {
+    settings.key_value(key)
 }
 
 #[cfg(test)]
@@ -96,12 +104,4 @@ mod test {
         assert_eq!(value["first"], "center");
         assert_eq!(value["second"], "center");
     }
-}
-
-pub fn keys_of(before: &LyricSettings, after: &LyricSettings) -> Vec<SettingKey> {
-    after.changed_keys(before)
-}
-
-pub fn key_value_of(settings: &LyricSettings, key: SettingKey) -> serde_json::Value {
-    settings.key_value(key)
 }

@@ -1,6 +1,11 @@
 import { batch, createSignal } from "solid-js";
 import { WebsocketLyric } from "@/api/model.ts";
-import { LineTiming, LyricLine } from "@/types/lyricTypes.ts";
+import {
+    LineTiming,
+    LyricLine,
+    LyricStateEvent,
+    SongTicket,
+} from "@/types/lyricTypes.ts";
 
 const [lyrics, setLyrics] = createSignal<LyricLine[]>([]);
 const [cursor, setCursor] = createSignal(0);
@@ -9,6 +14,9 @@ export { lyrics, cursor, lineTiming };
 // 歌词是否正在加载 / 搜索: 由后端 `setLyricLoading` 广播驱动。
 // 与歌词数据分开, 不参与 applyLyricEvent 的批处理, 避免影响正常歌词显示。
 export const [lyricLoading, setLyricLoading] = createSignal(false);
+export const [lyricStateEvent, setLyricStateEvent] =
+    createSignal<LyricStateEvent>();
+export const [candidatesReady, setCandidatesReady] = createSignal<SongTicket>();
 
 const toDisplayLine = (line: {
     origin?: string;

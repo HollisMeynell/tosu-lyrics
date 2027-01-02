@@ -15,19 +15,22 @@ pub async fn init_song_service() -> Result<()> {
 }
 
 pub async fn on_osu_state_change(state: OsuState) {
-    LYRIC_SERVICE
+    let result = LYRIC_SERVICE
         .call(move |svc| {
             Box::pin(async move {
                 match state {
-                    OsuState::Time(time) => {
-                        if let Err(err) = svc.time_next(time).await {
-                            error!("time update error: {err}");
-                        }
-                    }
+                    OsuState::Time(time) => svc.time_next(time).await?,
                     OsuState::Song(song) => svc.observe_song(song).await,
+                    OsuState::AudioLength { bid, sid, length } => {
+                        svc.audio_length(bid, sid, length).await
+                    }
                     OsuState::Clean => svc.song_clean().await,
                 }
+                Ok(())
             })
         })
         .await;
+    if let Err(err) = result {
+        error!(%err, "更新播放状态失败");
+    }
 }

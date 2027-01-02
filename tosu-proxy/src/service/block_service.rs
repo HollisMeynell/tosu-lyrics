@@ -1,7 +1,7 @@
 use crate::database::lyric_block::{Model, is_valid_scope};
 use crate::database::{LyricBlockEntity, SCOPE_BID, SCOPE_SID, SCOPE_TITLE};
 use crate::error::Error;
-use crate::service::lyric_service::{LyricService, lyric_service};
+use crate::service::LYRIC_SERVICE;
 use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, BlockError>;
@@ -68,7 +68,7 @@ pub struct BlockRuleInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BlockRulePatch {
     pub title: Option<String>,
     pub reason: Option<String>,
@@ -86,8 +86,16 @@ pub async fn count() -> Result<u64> {
     Ok(LyricBlockEntity::count().await?)
 }
 
-pub async fn add(input: BlockRuleInput) -> Result<BlockRule> {
+pub async fn add(mut input: BlockRuleInput) -> Result<BlockRule> {
     validate(&input.scope, &input.value)?;
+    if input.scope != SCOPE_TITLE {
+        input.value = input
+            .value
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| BlockError::InvalidParam("ID 超出范围".into()))?
+            .to_string();
+    }
     let model = LyricBlockEntity::upsert(
         &input.scope,
         &input.value,
@@ -98,16 +106,19 @@ pub async fn add(input: BlockRuleInput) -> Result<BlockRule> {
     .await?;
     let rule = BlockRule::from(model);
 
-    apply_current_song_effects().await;
+    apply_current_song_effects().await?;
     Ok(rule)
 }
 
 pub async fn update(id: i32, patch: BlockRulePatch) -> Result<BlockRule> {
+    if patch.title.is_none() && patch.reason.is_none() {
+        return Err(BlockError::InvalidParam("请提供 title 或 reason".into()));
+    }
     let Some(existing) = LyricBlockEntity::get_by_id(id).await? else {
         return Err(BlockError::NotFound(format!("黑名单规则 {id} 不存在")));
     };
-    if patch.title.is_some() || patch.reason.is_some() {
-        LyricBlockEntity::update_meta(id, patch.title.as_deref(), patch.reason.as_deref()).await?;
+    if !LyricBlockEntity::update_meta(id, patch.title.as_deref(), patch.reason.as_deref()).await? {
+        return Err(BlockError::NotFound(format!("黑名单规则 {id} 不存在")));
     }
     let title = patch.title.unwrap_or(existing.title);
     let reason = patch.reason.unwrap_or(existing.reason);
@@ -122,7 +133,7 @@ pub async fn delete(id: i32) -> Result<Option<BlockRule>> {
     let existing = LyricBlockEntity::get_by_id(id).await?;
     LyricBlockEntity::remove_by_id(id).await?;
     if existing.is_some() {
-        apply_current_song_effects().await;
+        apply_current_song_effects().await?;
     }
     Ok(existing.map(BlockRule::from))
 }
@@ -130,15 +141,9 @@ pub async fn delete(id: i32) -> Result<Option<BlockRule>> {
 pub async fn clear_all() -> Result<u64> {
     let removed = LyricBlockEntity::delete_all().await?;
     if removed > 0 {
-        apply_current_song_effects().await;
+        apply_current_song_effects().await?;
     }
     Ok(removed)
-}
-
-pub async fn blocked_rule(bid: i32, sid: i32, title: &str) -> Result<Option<BlockRule>> {
-    Ok(LyricBlockEntity::is_blocked(bid as i64, sid as i64, title)
-        .await?
-        .map(BlockRule::from))
 }
 
 fn validate(scope: &str, value: &str) -> Result<()> {
@@ -160,33 +165,11 @@ fn validate(scope: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-async fn apply_current_song_effects() {
-    let Some(ident) = LyricService::now_ident().await else {
-        return;
-    };
-
-    let blocked = LyricBlockEntity::is_blocked(ident.bid as i64, ident.sid as i64, &ident.title)
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-
-    if blocked {
-        crate::service::LYRIC_SERVICE
-            .call(move |service| {
-                Box::pin(async move {
-                    if service
-                        .get_now_song()
-                        .is_some_and(|song| song.bid as i32 == ident.bid)
-                    {
-                        service.clear_display().await;
-                    }
-                })
-            })
-            .await;
-    } else {
-        LyricService::reload_current().await;
-    }
+async fn apply_current_song_effects() -> Result<()> {
+    LYRIC_SERVICE
+        .call(|service| Box::pin(service.refresh_block()))
+        .await?;
+    Ok(())
 }
 
 pub fn default_scope(scope: Option<&str>) -> &'static str {

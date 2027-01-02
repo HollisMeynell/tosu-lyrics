@@ -1,4 +1,4 @@
-use super::{DB_ERROR_MESSAGE, database};
+use super::database;
 use sea_orm::ActiveValue;
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::OnConflict;

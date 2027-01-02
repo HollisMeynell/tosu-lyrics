@@ -34,13 +34,14 @@ impl Entity {
     }
 
     pub async fn upsert(
+        db: &impl ConnectionTrait,
         sid: i32,
         source_type: &str,
         source_key: &str,
         title: &str,
         artist: &str,
         bid: i32,
-    ) -> Res<Model> {
+    ) -> Res<()> {
         let now = sea_orm::sqlx::types::chrono::Utc::now().timestamp_millis();
         let model = ActiveModel {
             sid: ActiveValue::Set(sid),
@@ -63,19 +64,13 @@ impl Entity {
 
         Self::insert(model)
             .on_conflict(on_conflict)
-            .exec(database())
+            .exec(db)
             .await?;
-
-        Self::find_by_id(sid)
-            .one(database())
-            .await?
-            .ok_or(crate::error::Error::Impossible)
+        Ok(())
     }
 
-    pub async fn remove(sid: i32) -> Res<bool> {
-        let result = <Self as EntityTrait>::delete_by_id(sid)
-            .exec(database())
-            .await?;
+    pub async fn remove(db: &impl ConnectionTrait, sid: i32) -> Res<bool> {
+        let result = <Self as EntityTrait>::delete_by_id(sid).exec(db).await?;
         Ok(result.rows_affected > 0)
     }
 

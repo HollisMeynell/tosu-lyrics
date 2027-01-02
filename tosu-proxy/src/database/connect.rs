@@ -7,7 +7,7 @@ use super::migration::Migrator;
 
 static DATABASE_CONNECT: OnceLock<DatabaseConnection> = OnceLock::new();
 
-pub async fn init_database() {
+pub async fn init_database() -> crate::error::Result<()> {
     use crate::config::GLOBAL_CONFIG;
     let db_url = &GLOBAL_CONFIG.database;
     let mut option = ConnectOptions::new(db_url);
@@ -15,19 +15,15 @@ pub async fn init_database() {
         .max_connections(5)
         .min_connections(1)
         .sqlx_logging(false);
-    let connect = Database::connect(option)
-        .await
-        .expect("无法连接数据库, 请检查配置");
-    connect.ping().await.expect("数据库检查失败");
+    let connect = Database::connect(option).await?;
+    connect.ping().await?;
+    Migrator::up(&connect, None).await?;
+    DATABASE_CONNECT
+        .set(connect)
+        .map_err(|_| crate::error::Error::Static("数据库已初始化"))?;
+    super::entity::migrate_legacy_data().await?;
     info!("数据库连接完成");
-    DATABASE_CONNECT.set(connect).expect("无法初始化数据库");
-
-    Migrator::up(database(), None)
-        .await
-        .expect("数据库迁移失败");
-    super::entity::migrate_legacy_data()
-        .await
-        .expect("数据迁移失败");
+    Ok(())
 }
 
 pub fn database() -> &'static DatabaseConnection {

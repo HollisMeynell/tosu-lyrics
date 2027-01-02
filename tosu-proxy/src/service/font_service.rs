@@ -1,11 +1,12 @@
 use crate::error::{Error, Result};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use tokio::io::AsyncWriteExt;
-
-static DISPLAY_NAME_CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, String)>>> = OnceLock::new();
+use std::fs::{self, File, Metadata};
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
+use tokio::sync::Mutex;
 
 pub const FONT_DIR: &str = "font";
 
@@ -25,75 +26,55 @@ const FONT_NAME_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON
     .remove(b'_')
     .remove(b'~');
 
-fn percent_encode(input: &str) -> String {
-    percent_encoding::utf8_percent_encode(input, FONT_NAME_ENCODE_SET).to_string()
-}
-
-pub fn version_of(path: &Path) -> (String, u64) {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return (String::new(), 0);
-    };
-    let size = meta.len();
+fn version_of(meta: &Metadata) -> String {
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
-    (format!("{mtime}-{size}"), size)
+    format!("{mtime}-{}", meta.len())
 }
 
-fn font_dir() -> PathBuf {
-    std::env::current_dir()
-        .expect("cannot get current directory")
-        .join(FONT_DIR)
-}
-
-fn display_name_for(path: &Path) -> String {
-    let fallback = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Unknown".to_string());
-    let version = version_of(path).0;
-    if version.is_empty() {
-        return fallback;
-    }
-
-    let cache = DISPLAY_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some((cached_version, name)) = guard.get(path)
-        && *cached_version == version
-    {
-        return name.clone();
-    }
-
-    let Ok(bytes) = std::fs::read(path) else {
-        return fallback;
-    };
-    let name = font_display_name(&bytes).unwrap_or_else(|| fallback.clone());
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(path.to_path_buf(), (version, name.clone()));
-    }
-    name
-}
-
-pub fn list_fonts() -> Vec<FontEntry> {
-    let mut entries = Vec::new();
-    let dir = font_dir();
-
-    if !dir.is_dir() {
-        return entries;
-    }
-
-    let Ok(read_dir) = std::fs::read_dir(&dir) else {
-        return entries;
-    };
-
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+impl FontEntry {
+    fn new(name: String, file_name: String, meta: &Metadata) -> Self {
+        let version = version_of(meta);
+        let encoded = percent_encoding::utf8_percent_encode(&name, FONT_NAME_ENCODE_SET);
+        let url = format!("/api/font/{encoded}?v={version}");
+        Self {
+            name,
+            file_name,
+            size: meta.len(),
+            version,
+            url,
         }
+    }
+}
+
+struct FontIndex {
+    refreshed: Option<Instant>,
+    entries: Vec<FontEntry>,
+}
+
+static INDEX: Mutex<FontIndex> = Mutex::const_new(FontIndex {
+    refreshed: None,
+    entries: Vec::new(),
+});
+
+fn scan(previous: Vec<FontEntry>) -> Result<Vec<FontEntry>> {
+    let read_dir = match fs::read_dir(FONT_DIR) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut cached: HashMap<_, _> = previous
+        .into_iter()
+        .map(|entry| (entry.file_name.clone(), entry))
+        .collect();
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry?;
+        let path = entry.path();
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             continue;
         };
@@ -103,63 +84,101 @@ pub fn list_fonts() -> Vec<FontEntry> {
         ) {
             continue;
         }
-        let file_name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let (version, size) = version_of(&path);
-        let name = display_name_for(&path);
-        let encoded_name = percent_encode(&name);
-        entries.push(FontEntry {
-            name,
-            file_name,
-            size,
-            version: version.clone(),
-            url: format!("/api/font/{encoded_name}?v={version}"),
-        });
-    }
-
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    entries
-}
-
-pub fn find_font_path(name: &str) -> Option<PathBuf> {
-    let dir = font_dir();
-    if !dir.is_dir() {
-        return None;
-    }
-    let read_dir = std::fs::read_dir(&dir).ok()?;
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
             continue;
         }
-        let display = display_name_for(&path);
-        if display == name {
-            return Some(path);
+        if let Some(item) = cached.remove(&file_name)
+            && item.version == version_of(&meta)
+        {
+            entries.push(item);
+            continue;
         }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let name = font_display_name(&bytes).unwrap_or_else(|| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+        entries.push(FontEntry::new(name, file_name, &meta));
     }
-    None
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.file_name.cmp(&b.file_name)));
+    Ok(entries)
 }
 
-pub async fn load(name: &str) -> Option<Vec<u8>> {
-    let path = find_font_path(name)?;
-    tokio::fs::read(&path).await.ok()
+async fn index() -> Result<tokio::sync::MutexGuard<'static, FontIndex>> {
+    let mut index = INDEX.lock().await;
+    if index
+        .refreshed
+        .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+    {
+        let previous = std::mem::take(&mut index.entries);
+        index.entries = tokio::task::spawn_blocking(move || scan(previous))
+            .await
+            .map_err(io::Error::other)??;
+        index.refreshed = Some(Instant::now());
+    }
+    Ok(index)
 }
 
-pub async fn save(bytes: &[u8]) -> Result<FontEntry> {
+pub async fn list_fonts() -> Result<Vec<FontEntry>> {
+    Ok(index().await?.entries.clone())
+}
+
+pub async fn load(name: &str) -> Result<Option<(Vec<u8>, String)>> {
+    let path = index()
+        .await?
+        .entries
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| Path::new(FONT_DIR).join(&entry.file_name));
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    if !tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|meta| meta.is_file())
+    {
+        return Ok(None);
+    }
+    let mut file = tokio::fs::File::open(path).await?;
+    let meta = file.metadata().await?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await?;
+    Ok(Some((bytes, version_of(&meta))))
+}
+
+pub async fn save(bytes: Vec<u8>) -> Result<FontEntry> {
+    let mut index = INDEX.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let entry = save_font(&bytes)?;
+        index.refreshed = None;
+        Ok(entry)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn save_font(bytes: &[u8]) -> Result<FontEntry> {
     if bytes.is_empty() {
-        return Err(Error::Runtime("invalid_param:字体文件为空".into()));
+        return Err(Error::InvalidParam("字体文件为空".into()));
     }
     if !looks_like_font(bytes) {
-        return Err(Error::Runtime(
-            "invalid_param:不是可识别的字体文件（支持 ttf / otf）".into(),
+        return Err(Error::InvalidParam(
+            "不是可识别的字体文件 (支持 ttf / otf)".into(),
         ));
     }
 
-    let name = font_display_name(bytes).ok_or_else(|| {
-        Error::Runtime("invalid_param:无法解析字体名称（上传暂支持 ttf / otf）".into())
-    })?;
+    let name = font_display_name(bytes)
+        .ok_or_else(|| Error::InvalidParam("无法解析字体名称 (上传暂支持 ttf / otf)".into()))?;
 
     let ext = match bytes.get(..4) {
         Some(b"wOFF") => "woff",
@@ -168,8 +187,8 @@ pub async fn save(bytes: &[u8]) -> Result<FontEntry> {
         _ => "ttf",
     };
 
-    let dir = font_dir();
-    tokio::fs::create_dir_all(&dir).await?;
+    let dir = Path::new(FONT_DIR);
+    fs::create_dir_all(dir)?;
 
     let safe_name: String = name
         .chars()
@@ -184,20 +203,26 @@ pub async fn save(bytes: &[u8]) -> Result<FontEntry> {
     let file_name = format!("{safe_name}.{ext}");
     let path = dir.join(&file_name);
 
-    let mut file = tokio::fs::File::create(&path).await?;
-    file.write_all(bytes).await?;
-    file.flush().await?;
-    file.sync_all().await?;
-
-    let (version, size) = version_of(&path);
-    let encoded_name = percent_encode(&name);
-    Ok(FontEntry {
-        name,
-        file_name,
-        size,
-        version: version.clone(),
-        url: format!("/api/font/{encoded_name}?v={version}"),
-    })
+    if path.try_exists()?
+        && (!path.symlink_metadata()?.is_file()
+            || font_display_name(&fs::read(&path)?).as_deref() != Some(name.as_str()))
+    {
+        return Err(Error::InvalidParam("文件名与已有字体冲突".into()));
+    }
+    let temp = dir.join(format!(".{}.tmp", crate::util::generate_random_string()));
+    let mut file = File::create_new(&temp)?;
+    let result = (|| -> io::Result<_> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        let meta = fs::metadata(&temp)?;
+        fs::rename(&temp, &path)?;
+        Ok(meta)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(FontEntry::new(name, file_name, &result?))
 }
 
 fn looks_like_font(bytes: &[u8]) -> bool {

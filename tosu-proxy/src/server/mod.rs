@@ -1,4 +1,5 @@
 mod audio;
+mod auth;
 mod blocks;
 mod cache;
 mod clients;
@@ -27,6 +28,7 @@ use crate::server::settings::get_settings_route;
 use crate::server::status::{get_display_route, get_status_route};
 use crate::server::websocket::get_ws_route;
 use reqwest::Url;
+use salvo::http::Method;
 use salvo::prelude::{Redirect, Router, Server, TcpListener};
 use salvo::server::ServerHandle;
 use salvo::{Listener, Response, handler};
@@ -44,13 +46,11 @@ async fn root_redirect(res: &mut Response) {
 // 字体可达数 MiB，需超过框架默认请求体上限。
 pub(crate) const MAX_UPLOAD_BODY: usize = 32 * 1024 * 1024;
 
-pub async fn start_server() {
-    spawn_tosu_linked();
-    use_local_temp_dir();
-    salvo::http::request::set_global_secure_max_size(MAX_UPLOAD_BODY);
-    let api_router = Router::with_path("api")
-        .push(get_font_route())
-        .push(get_audio_route())
+pub async fn start_server() -> Result<()> {
+    let auth = auth::AdminAuth::load()
+        .map_err(|err| Error::Runtime(format!("无法初始化 admin-password.txt: {err}")))?;
+    let management = Router::new()
+        .hoop(auth.clone())
         .push(get_lyric_route())
         .push(get_status_route())
         .push(get_content_lyrics_route())
@@ -60,25 +60,33 @@ pub async fn start_server() {
         .push(get_cache_route())
         .push(get_clients_route())
         .push(get_network_route());
+    let api_router = Router::with_path("api")
+        .push(get_font_route().hoop_when(auth.clone(), |req, _| {
+            !matches!(*req.method(), Method::GET | Method::HEAD)
+        }))
+        .push(get_audio_route())
+        .push(management);
     let router = Router::new()
         .get(root_redirect)
         .push(get_ws_route())
         .push(api_router)
-        .push(get_file_route());
+        .push(get_file_route().hoop_when(auth, auth::is_controller));
     let listener_url = format!("{}:{}", GLOBAL_CONFIG.server, GLOBAL_CONFIG.port);
-    info!("server start: http://127.0.0.1:{}", GLOBAL_CONFIG.port);
-    let acceptor = TcpListener::new(listener_url).bind().await;
+    let acceptor = TcpListener::new(listener_url.clone())
+        .try_bind()
+        .await
+        .map_err(|err| Error::Runtime(format!("无法监听 {listener_url}: {err}")))?;
+    info!("监听地址: {listener_url}, 局域网管理账号: admin, 密码文件: admin-password.txt");
+    spawn_tosu_linked();
     let server = Server::new(acceptor);
     let handle = server.handle();
-    SERVER_HANDLE
-        .set(handle)
-        .map_err(|_| Error::Impossible)
-        .expect("?");
+    SERVER_HANDLE.set(handle).map_err(|_| Error::Impossible)?;
     info!("web 服务器初始化完成");
     if GLOBAL_CONFIG.open_console.unwrap_or(true) {
         open_controller_page();
     }
-    server.serve(router).await;
+    server.try_serve(router).await?;
+    Ok(())
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -86,32 +94,13 @@ pub async fn start_server() {
 pub(crate) struct Assets;
 
 // 配置、数据库和上传文件仍使用磁盘目录；前端资源由 Assets 直接提供。
-pub fn ensure_runtime_dir() -> Vec<String> {
-    let mut warn_message = vec![];
-
-    let Ok(exe) = std::env::current_exe() else {
-        warn_message.push("无法确定程序路径，跳过运行目录初始化".to_string());
-        return warn_message;
-    };
-
-    let Some(base) = exe.parent() else {
-        warn_message.push("无法确定程序目录，跳过运行目录初始化".to_string());
-        return warn_message;
-    };
-
-    let dir = base.join("lyrics");
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        warn_message.push(format!("无法创建 {}: {err}", dir.display()));
-        return warn_message;
-    }
-
-    if let Err(err) = std::env::set_current_dir(&dir) {
-        warn_message.push(format!("无法切换到运行目录 {}: {err}", dir.display()));
-    } else {
-        warn_message.push(format!("运行目录: {}", dir.display()));
-    }
-
-    warn_message
+pub fn ensure_runtime_dir() -> Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or("无法确定程序目录")?.join("lyrics");
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::env::set_current_dir(&dir))
+        .map_err(|err| Error::Runtime(format!("无法初始化运行目录 {}: {err}", dir.display())))?;
+    Ok(dir)
 }
 
 fn tosu_already_running(port: u16) -> bool {
@@ -175,12 +164,12 @@ fn spawn_tosu_linked() {
         .spawn()
     {
         Ok(mut child) => {
-            info!("已启动同目录 tosu: {}）", dir.display());
+            info!("已启动同目录 tosu: {}", dir.display());
             if let Some(out) = child.stdout.take() {
-                std::thread::spawn(move || forward_output(out, "tosu"));
+                std::thread::spawn(move || forward_output(out));
             }
             if let Some(err) = child.stderr.take() {
-                std::thread::spawn(move || forward_output(err, "tosu"));
+                std::thread::spawn(move || forward_output(err));
             }
             std::thread::spawn(move || {
                 let _ = child.wait();
@@ -191,7 +180,7 @@ fn spawn_tosu_linked() {
     }
 }
 
-fn forward_output<R: std::io::Read + Send + 'static>(reader: R, tag: &'static str) {
+fn forward_output<R: std::io::Read + Send + 'static>(reader: R) {
     use std::io::BufRead;
     for line in std::io::BufReader::new(reader).lines() {
         match line {
@@ -199,21 +188,6 @@ fn forward_output<R: std::io::Read + Send + 'static>(reader: R, tag: &'static st
             Err(_) => break,
         }
     }
-}
-fn use_local_temp_dir() {
-    let Ok(dir) = std::env::current_dir().map(|dir| dir.join("temp")) else {
-        warn!("无法确定程序目录，上传临时文件将继续使用系统 %TEMP%");
-        return;
-    };
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        warn!("无法创建上传临时目录 {}: {err}", dir.display());
-        return;
-    }
-    unsafe {
-        std::env::set_var("TMP", &dir);
-        std::env::set_var("TEMP", &dir);
-    }
-    info!("上传临时目录: {}", dir.display());
 }
 
 pub fn close_server() {
@@ -228,7 +202,7 @@ fn open_controller_page() {
         GLOBAL_CONFIG.port
     );
     match webbrowser::open(&url) {
-        Ok(()) => info!("已用默认浏览器打开控制台, 如果不需要请修改配置文件中的"),
+        Ok(()) => info!("已打开控制台, 可将 open_console 设为 false 关闭自动打开"),
         Err(err) => warn!("无法自动打开浏览器({url}): {err}"),
     }
 }

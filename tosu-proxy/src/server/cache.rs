@@ -18,11 +18,15 @@ struct PageQuery {
 
 #[handler]
 async fn list_cache(req: &mut Request, res: &mut Response) {
-    let query = req.parse_queries::<PageQuery>().unwrap_or(PageQuery {
-        page: None,
-        size: None,
-        q: None,
-    });
+    let Ok(query) = req.parse_queries::<PageQuery>() else {
+        render_error(
+            res,
+            StatusCode::BAD_REQUEST,
+            CODE_INVALID_PARAM,
+            "缓存分页参数无效",
+        );
+        return;
+    };
     match cache_service::page(
         query.q.as_deref(),
         query.page.unwrap_or(1),
@@ -62,21 +66,27 @@ async fn delete_cache(req: &mut Request, res: &mut Response) {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct DeleteQuery {
-    title: Option<String>,
+#[handler]
+async fn delete_title(req: &mut Request, res: &mut Response) {
+    let titles = req.queries().get_vec("title");
+    let Some([title]) = titles.map(Vec::as_slice) else {
+        render_error(
+            res,
+            StatusCode::BAD_REQUEST,
+            CODE_INVALID_PARAM,
+            "请提供一个标题",
+        );
+        return;
+    };
+    match cache_service::delete_by_title(title).await {
+        Ok(removed) => res.render(Json(RemovedResponse { removed })),
+        Err(err) => render_service_error(res, err),
+    }
 }
 
 #[handler]
-async fn clear_cache(req: &mut Request, res: &mut Response) {
-    let query = req
-        .parse_queries::<DeleteQuery>()
-        .unwrap_or(DeleteQuery { title: None });
-    let result = match query.title.as_deref().filter(|t| !t.trim().is_empty()) {
-        Some(title) => cache_service::delete_by_title(title).await,
-        None => cache_service::clear().await,
-    };
-    match result {
+async fn clear_cache(res: &mut Response) {
+    match cache_service::clear().await {
         Ok(removed) => res.render(Json(RemovedResponse { removed })),
         Err(err) => render_service_error(res, err),
     }
@@ -132,14 +142,10 @@ async fn set_cache_ttl(req: &mut Request, res: &mut Response) {
 /// 删除**当前播放歌曲**的歌词缓存；身份由服务端解析，调用方不传 bid/sid。
 #[handler]
 async fn delete_current_cache(res: &mut Response) {
-    let snapshot = crate::service::lyric_service().await;
-    let Some(song) = snapshot.get_now_song() else {
-        res.render(Json(RemovedResponse { removed: 0 }));
-        return;
-    };
-    let bid = song.bid as i32;
-    let sid = song.sid as i32;
-    match cache_service::delete_for_song(bid, sid).await {
+    match crate::service::LYRIC_SERVICE
+        .call(|svc| Box::pin(svc.delete_current_cache()))
+        .await
+    {
         Ok(removed) => res.render(Json(RemovedResponse { removed })),
         Err(err) => render_service_error(res, err),
     }
@@ -148,7 +154,8 @@ async fn delete_current_cache(res: &mut Response) {
 pub fn get_cache_route() -> Router {
     Router::with_path(CONFIG_ENDPOINT_CACHE)
         .get(list_cache)
-        .delete(clear_cache)
+        .delete(delete_title)
+        .push(Router::with_path("all").delete(clear_cache))
         .push(Router::with_path(CONFIG_ENDPOINT_CACHE_COUNT).get(count_cache))
         .push(Router::with_path(CONFIG_ENDPOINT_CACHE_CLEANUP).post(cleanup_cache))
         .push(Router::with_path(CONFIG_ENDPOINT_CACHE_TTL).patch(set_cache_ttl))

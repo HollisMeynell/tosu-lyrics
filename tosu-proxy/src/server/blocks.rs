@@ -71,10 +71,10 @@ async fn update_block(req: &mut Request, res: &mut Response) {
     };
     let patch = match parse_body::<BlockRulePatch>(req).await {
         Ok(patch) => patch,
-        Err(_) => BlockRulePatch {
-            title: None,
-            reason: None,
-        },
+        Err(message) => {
+            render_error(res, StatusCode::BAD_REQUEST, CODE_INVALID_PARAM, message);
+            return;
+        }
     };
     match block_service::update(id, patch).await {
         Ok(rule) => res.render(Json(rule)),

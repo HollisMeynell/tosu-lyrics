@@ -1,4 +1,3 @@
-use salvo::http::StatusCode;
 use salvo::{Depot, Request, Response, async_trait};
 use std::fmt::{Debug, Display};
 use thiserror::Error;
@@ -13,7 +12,31 @@ pub enum Error {
     #[error("{0}")]
     Runtime(String),
 
-    #[error("parse lyric error: {0}")]
+    #[error("{0}")]
+    InvalidParam(String),
+
+    #[error("当前没有播放中的歌曲")]
+    NoSong,
+
+    #[error("歌词服务已停止")]
+    ServiceStopped,
+
+    #[error("歌曲已切换或操作已被更新, 请刷新后重试")]
+    SongChanged,
+
+    #[error("没有可用歌词")]
+    NoLyrics,
+
+    #[error("当前歌曲没有已保存的上传歌词")]
+    NoUpload,
+
+    #[error("上传歌词不能超过 1 MiB")]
+    UploadTooLarge,
+
+    #[error("歌词来源暂时不可用: {0}")]
+    SourceUnavailable(String),
+
+    #[error("歌词解析失败: {0}")]
     LyricParse(&'static str),
 
     #[error(transparent)]
@@ -56,8 +79,7 @@ impl From<&'static str> for Error {
 #[async_trait]
 impl salvo::Writer for Error {
     async fn write(self, _req: &mut Request, _depot: &mut Depot, res: &mut Response) {
-        res.status_code = Some(StatusCode::BAD_REQUEST);
-        res.render(format!("{:?}", &self));
+        crate::server::response::render_service_error(res, self);
     }
 }
 

@@ -7,6 +7,15 @@ use salvo::prelude::*;
 
 #[handler]
 async fn get_audio_length(req: &mut Request, res: &mut Response) {
+    if !super::auth::is_local(req) {
+        render_error(
+            res,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "仅允许本机读取音频时长",
+        );
+        return;
+    }
     let Some(path) = req.query::<String>("path") else {
         render_error(
             res,
@@ -18,12 +27,15 @@ async fn get_audio_length(req: &mut Request, res: &mut Response) {
     };
     match read_audio_length(&path).await {
         Ok(length) => res.render(Json(AudioLengthResponse { length })),
-        Err(err) => render_error(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            CODE_INTERNAL,
-            format!("读取音频时长失败: {err}"),
-        ),
+        Err(err) => {
+            tracing::error!(%err, "读取音频时长失败");
+            render_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                CODE_INTERNAL,
+                "读取音频时长失败",
+            )
+        }
     }
 }
 

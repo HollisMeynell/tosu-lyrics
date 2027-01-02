@@ -1,28 +1,35 @@
+mod matching;
+mod persistence;
+mod playback;
+#[cfg(test)]
+mod test;
+
 use crate::database::{
-    LyricBlockEntity, LyricCacheEntity, LyricConfigEntity, SCOPE_BID, SCOPE_SID,
+    LyricBindingEntity, LyricBlockEntity, LyricCacheEntity, LyricConfigEntity, LyricUploadEntity,
+    database,
 };
 use crate::error::{Error, Result};
 use crate::lyric::{
-    Lyric, LyricLine, LyricSource, LyricSourceEnum, MatchQuery, NETEASE_LYRIC_SOURCE,
-    QQ_LYRIC_SOURCE, SongInfo, SongInfoKey,
+    Lyric, LyricLine, LyricSource, MatchQuery, NETEASE_LYRIC_SOURCE, QQ_LYRIC_SOURCE, SongInfo,
 };
 use crate::model::shared::LyricTiming;
 use crate::model::websocket::WebSocketMessage;
 use crate::model::websocket::lyric::{LyricLinePayload, LyricPayload, SequenceType};
 use crate::model::websocket::setting::SettingPayload;
-use crate::model::websocket::setting::block::BlockItem;
 use crate::osu_source::OsuSongInfo;
 use crate::server::ALL_SESSIONS;
-use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
-use std::collections::HashMap;
-use std::panic::AssertUnwindSafe;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::sync::{Arc, LazyLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinSet;
 use tracing::{debug, error};
+
+pub(crate) use matching::CandidateList;
+use matching::Candidates;
+pub(crate) use persistence::SourceRequest;
+pub use playback::{FrameTime, TimingChange};
 
 type ServiceJob = Box<dyn for<'a> FnOnce(&'a mut LyricService) -> BoxFuture<'a, ()> + Send>;
 
@@ -42,10 +49,10 @@ impl LyricServiceHandle {
         Self { sender }
     }
 
-    pub(crate) async fn call<R, F>(&self, operation: F) -> R
+    pub(crate) async fn call<R, F>(&self, operation: F) -> Result<R>
     where
         R: Send + 'static,
-        F: for<'a> FnOnce(&'a mut LyricService) -> BoxFuture<'a, R> + Send + 'static,
+        F: for<'a> FnOnce(&'a mut LyricService) -> BoxFuture<'a, Result<R>> + Send + 'static,
     {
         let (reply, response) = oneshot::channel();
         self.sender
@@ -58,1277 +65,306 @@ impl LyricServiceHandle {
                 })
             }))
             .await
-            .expect("lyric service task stopped");
-        response
-            .await
-            .expect("lyric service task stopped before replying")
+            .map_err(|_| Error::ServiceStopped)?;
+        response.await.map_err(|_| Error::ServiceStopped)?
     }
 }
 
 pub static LYRIC_SERVICE: LazyLock<LyricServiceHandle> = LazyLock::new(LyricServiceHandle::start);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricState {
+    Idle,
+    Loading,
+    Ok,
+    None,
+    Blocked,
+    Cleared,
+    Failed,
+}
+
 pub struct LyricSnapshot {
-    song: Option<OsuSongInfo>,
-    lyric: Option<Arc<Lyric>>,
+    pub song: Option<OsuSongInfo>,
+    pub lyric: Option<Arc<Lyric>>,
     pub timing: LyricTiming,
-    frame: Option<FrameTime>,
+    pub frame: Option<FrameTime>,
+    pub generation: u64,
+    pub state: LyricState,
+    pub binding: Option<(String, String)>,
+    pub upload: Option<bool>,
 }
 
-impl LyricSnapshot {
-    pub fn get_now_song(&self) -> Option<&OsuSongInfo> {
-        self.song.as_ref()
-    }
-    pub fn get_now_all_lyrics(&self) -> Option<&[LyricLine]> {
-        self.lyric.as_ref().map(|lyric| lyric.get_lyrics())
-    }
-    pub fn current_frame(&self) -> Option<FrameTime> {
-        self.frame
-    }
-}
-
-pub async fn lyric_service() -> LyricSnapshot {
+pub async fn lyric_service() -> Result<LyricSnapshot> {
     LYRIC_SERVICE
-        .call(|service| {
+        .call(|svc| {
             Box::pin(async move {
-                LyricSnapshot {
-                    song: service.now_save_cache.clone(),
-                    lyric: service.now_lyric.clone(),
-                    timing: service.timing,
-                    frame: service.current_frame(),
-                }
+                Ok(LyricSnapshot {
+                    song: svc.song.clone(),
+                    lyric: svc.now_lyric.clone(),
+                    timing: svc.timing,
+                    frame: svc.current_frame(),
+                    generation: svc.generation,
+                    state: svc.state,
+                    binding: svc.binding.clone(),
+                    upload: svc.upload,
+                })
             })
         })
         .await
 }
 
-pub(crate) struct CandidateList {
-    pub query: MatchQuery,
-    pub songs: Vec<(&'static str, SongInfo)>,
-}
-
-pub(crate) async fn lyric_candidates() -> CandidateList {
-    LYRIC_SERVICE
-        .call(|service| Box::pin(async move { service.candidate_list().await }))
-        .await
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SongTicket {
+    pub bid: i32,
+    pub sid: i32,
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SongIdent {
-    pub bid: i32,
-    pub sid: i32,
-    pub title: String,
+struct SongIdent {
+    bid: i32,
+    sid: i32,
+    title: String,
 }
 
 impl SongIdent {
-    pub fn from_song(song: &OsuSongInfo) -> Self {
+    fn from_song(song: &OsuSongInfo) -> Self {
         Self {
-            bid: song.bid as i32,
-            sid: song.sid as i32,
-            title: song.title_unicode.to_string(),
-        }
-    }
-}
-
-pub const STALE_REQUEST: &str = "stale_request";
-
-const BEFORE_FIRST_LINE: i32 = i32::MIN;
-
-pub enum TimingChange {
-    Offset(i32),
-    Speed(f64),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameTime {
-    pub current: i32,
-    pub next_time: i32,
-    window_start: i32,
-    window_end: i32,
-    in_line: bool,
-}
-
-impl LyricTiming {
-    fn frame_at(self, lyric: &Lyric, now: i32) -> FrameTime {
-        // 在音频时间轴上定位, 让偏移和动画时长始终以实际播放毫秒计.
-        let start = |line: &LyricLine| {
-            let ms = f64::from((line.time * 1000.0).round());
-            ((ms / self.speed).round() as i32).saturating_sub(self.offset)
-        };
-        let lines = lyric.get_lyrics();
-        let next = lines.partition_point(|line| start(line) <= now);
-        let next_start = lines.get(next).map(start);
-        FrameTime {
-            current: next.saturating_sub(1) as i32,
-            next_time: next_start.map_or(-1, |time| time.saturating_sub(now)),
-            window_start: if next == 0 {
-                BEFORE_FIRST_LINE
-            } else {
-                start(&lines[next - 1])
-            },
-            window_end: next_start.unwrap_or(i32::MAX),
-            in_line: next > 0,
+            bid: i32::try_from(song.bid).unwrap_or(-1),
+            sid: i32::try_from(song.sid).unwrap_or(-1),
+            title: song.title_unicode.clone(),
         }
     }
 }
 
 pub struct LyricService {
-    now_index: usize,
+    song: Option<OsuSongInfo>,
+    state: LyricState,
+    binding: Option<(String, String)>,
+    upload: Option<bool>,
+    cleared: bool,
+    generation: u64,
+    source_request: u64,
+    search_request: u64,
+    auto_candidates: Option<Arc<Candidates>>,
+    manual_candidates: Option<Arc<Candidates>>,
+    pending_song: Option<tokio::task::AbortHandle>,
+    awaiting_length: bool,
+    observed_at: Instant,
     now_lyric: Option<Arc<Lyric>>,
-    now_save_cache: Option<OsuSongInfo>,
     timing: LyricTiming,
     now_time: i32,
     clock_anchor: (i32, Instant),
     paused: bool,
+    now_index: usize,
     current_lyric_start_time: i32,
     current_lyric_end_time: i32,
-    music_cache: HashMap<&'static str, Vec<SongInfo>>,
-    candidate_query: MatchQuery,
     is_song_changed: bool,
-
-    generation: u64,
-
-    now_ident: Option<SongIdent>,
-    pending_song: Option<tokio::task::AbortHandle>,
-}
-
-struct SearchPlan {
-    ident: SongIdent,
-    query: MatchQuery,
-    generation: u64,
 }
 
 impl LyricService {
-    pub fn new() -> Self {
-        let mut cache = HashMap::with_capacity(2);
-        cache.insert(QQ_LYRIC_SOURCE.name(), Vec::with_capacity(10));
-        cache.insert(NETEASE_LYRIC_SOURCE.name(), Vec::with_capacity(10));
+    fn new() -> Self {
+        let now = Instant::now();
         Self {
-            now_index: 0,
+            song: None,
+            state: LyricState::Idle,
+            binding: None,
+            upload: None,
+            cleared: false,
+            generation: 0,
+            source_request: 0,
+            search_request: 0,
+            auto_candidates: None,
+            manual_candidates: None,
+            pending_song: None,
+            awaiting_length: false,
+            observed_at: now,
             now_lyric: None,
-            now_save_cache: None,
             timing: LyricTiming::default(),
             now_time: 0,
-            clock_anchor: (0, Instant::now()),
+            clock_anchor: (0, now),
             paused: false,
+            now_index: usize::MAX,
             current_lyric_start_time: -1,
             current_lyric_end_time: -1,
-            music_cache: cache,
-            candidate_query: MatchQuery::default(),
             is_song_changed: true,
-            generation: 0,
-            now_ident: None,
-            pending_song: None,
         }
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
+    fn ident(&self) -> Option<SongIdent> {
+        self.song.as_ref().map(SongIdent::from_song)
     }
 
-    pub fn generation_matches(&self, generation: u64) -> bool {
-        self.generation == generation
+    pub(super) fn current_length(&self) -> i32 {
+        self.song.as_ref().map_or(0, |song| song.length.max(0))
     }
 
-    pub fn invalidate_async(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+    fn ticket(&self) -> Option<SongTicket> {
+        let song = self.song.as_ref()?;
+        Some(SongTicket {
+            bid: song.bid.try_into().ok()?,
+            sid: song.sid.try_into().ok()?,
+            generation: self.generation,
+        })
     }
 
-    pub(crate) async fn observe_song(&mut self, song: OsuSongInfo) {
-        if song.sid < 0 && song.artist == "nekodex" {
-            return;
+    fn validate(&self, expected: SongTicket) -> Result<()> {
+        if self.ticket() != Some(expected) {
+            return Err(Error::SongChanged);
         }
-        let flow_start = std::time::Instant::now();
-        debug!(
-            "[perf] (1) 换歌事件 bid={} sid={} len={}ms gen={} title={:?} artist={:?}",
-            song.bid, song.sid, song.length, self.generation, song.title, song.artist,
-        );
-        self.cancel_pending_song();
-        self.clear_song();
-        self.invalidate_async();
-        Self::broadcast_clear().await;
-        Self::broadcast_loading(true).await;
-        let generation = self.generation;
-        let task = tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            debug!(
-                "[perf] (3) debounce 结束 +{}ms",
-                flow_start.elapsed().as_millis()
-            );
-            let plan = LYRIC_SERVICE
-                .call(move |svc| {
-                    Box::pin(async move {
-                        if !svc.generation_matches(generation) {
-                            return Ok(None);
-                        }
-                        svc.begin_song(song).await
-                    })
-                })
-                .await;
-            match plan {
-                Ok(plan) => {
-                    if let Err(err) = Self::load_plan(plan).await {
-                        error!("song update error: {err}");
-                    }
-                }
-                Err(err) => error!("song update error: {err}"),
-            }
-            debug!(
-                "[perf] (13) 换歌链路结束 总耗时={}ms",
-                flow_start.elapsed().as_millis()
-            );
-        });
-        self.pending_song = Some(task.abort_handle());
+        Ok(())
     }
 
-    fn cancel_pending_song(&mut self) {
+    fn invalidate(&mut self) {
         if let Some(task) = self.pending_song.take() {
             task.abort();
         }
-    }
-
-    #[cfg(test)]
-    fn clear_display_sync(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.clear_state();
     }
 
-    pub async fn now_ident() -> Option<SongIdent> {
-        LYRIC_SERVICE
-            .call(|svc| Box::pin(async move { svc.now_ident.clone() }))
-            .await
-    }
-
-    pub async fn song_change(song: OsuSongInfo) -> Result<()> {
-        let plan = LYRIC_SERVICE
-            .call(move |svc| Box::pin(async move { svc.begin_song(song).await }))
-            .await?;
-        Self::load_plan(plan).await
-    }
-
-    async fn load_plan(plan: Option<SearchPlan>) -> Result<()> {
-        let result: Result<()> = async {
-            let Some(plan) = plan else {
-                return Ok(());
-            };
-
-            let search_start = Instant::now();
-            let results = Self::search_sources(&plan).await;
-            debug!(
-                "[perf] (7) 合并搜索完成 耗时={}ms 候选数 netease={} qq={}",
-                search_start.elapsed().as_millis(),
-                results.get(NETEASE_LYRIC_SOURCE.name()).map_or(0, Vec::len),
-                results.get(QQ_LYRIC_SOURCE.name()).map_or(0, Vec::len),
-            );
-            if !Self::publish_candidates(&plan, results.clone()).await {
-                return Ok(());
-            }
-            let fetch_start = Instant::now();
-            let lyric = Self::fetch_search_lyric(&plan, &results).await;
-            debug!(
-                "[perf] (12) 取词阶段结束 耗时={}ms 是否取到歌词={}",
-                fetch_start.elapsed().as_millis(),
-                lyric.is_some(),
-            );
-            LYRIC_SERVICE
-                .call(move |svc| {
-                    Box::pin(async move { svc.commit_search(plan, results, lyric).await })
-                })
-                .await
-        }
-        .await;
-        Self::broadcast_loading(false).await;
-        result
-    }
-
-    async fn fetch_search_lyric(
-        plan: &SearchPlan,
-        results: &HashMap<&'static str, Vec<SongInfo>>,
-    ) -> Option<Lyric> {
-        let candidates = results
-            .iter()
-            .flat_map(|(&source, songs)| songs.iter().map(move |song| (source, song)));
-        let ranked = plan.query.rank(candidates);
-        plan.query.best_lyric(&ranked).await
-    }
-
-    async fn begin_song(&mut self, song: OsuSongInfo) -> Result<Option<SearchPlan>> {
-        self.generation = self.generation.wrapping_add(1);
+    fn replace_song(&mut self, song: Option<OsuSongInfo>) {
+        self.invalidate();
         let generation = self.generation;
+        *self = Self::new();
+        self.generation = generation;
+        if let Some(song) = song {
+            self.now_time = song.now.max(0);
+            self.clock_anchor.0 = self.now_time;
+            self.awaiting_length = song.length < 0;
+            self.song = Some(song);
+            self.state = LyricState::Loading;
+        }
+    }
 
-        self.clear_state();
+    pub(crate) async fn observe_song(&mut self, song: OsuSongInfo) {
+        if (song.sid < 0 && song.artist == "nekodex")
+            || i32::try_from(song.sid).is_err()
+            || i32::try_from(song.bid).is_err()
+        {
+            self.song_clean().await;
+            return;
+        }
+        debug!(bid = song.bid, sid = song.sid, "收到换歌事件");
+        self.replace_song(Some(song));
         Self::broadcast_clear().await;
-        self.clear_cache();
-        self.now_time = song.now.max(0);
-
-        let ident = SongIdent::from_song(&song);
-        let title = &ident.title;
-        let query = MatchQuery::for_song(&song);
-        let bid = ident.bid;
-        let sid = ident.sid;
-
-        self.timing = LyricConfigEntity::get_timing(bid).await?;
-        self.now_ident = Some(ident.clone());
-        self.now_save_cache = Some(song);
-
-        let blocked = crate::service::block_service::blocked_rule(bid, sid, title)
-            .await
-            .map_err(|err| Error::Runtime(err.to_string()))?
-            .is_some();
-        if blocked {
-            debug!("{title} 命中黑名单, 不加载歌词");
-            return Ok(None);
+        if let Err(err) = self.restore_preferences().await {
+            error!(%err, "读取当前歌曲配置失败");
+            self.state = LyricState::Failed;
         }
+        self.publish_state().await;
+        self.schedule_load();
+    }
 
-        let ttl = crate::service::cache_service::ttl_ms();
-        let cache = match LyricCacheEntity::find_by_bid(bid, ttl).await? {
-            Some(v) => Some(v),
-            None => LyricCacheEntity::find_by_sid(sid, ttl).await?,
+    pub(crate) async fn audio_length(&mut self, bid: i64, sid: i64, length: i32) {
+        let Some(song) = self.song.as_mut() else {
+            return;
         };
-
-        if let Some(cache) = cache {
-            match Lyric::from_json_cache(cache.cache.as_slice()) {
-                Ok(lyric) => {
-                    self.now_lyric = Some(Arc::new(lyric));
-                    debug!("通过缓存加载 {title}");
-                    self.push_now().await;
-                    return Ok(None);
-                }
-                Err(err) => {
-                    let removed = LyricCacheEntity::delete_by_bid(cache.bid).await;
-                    error!(
-                        "缓存失效(已移除 bid={}): {} ({:?})",
-                        cache.bid, err, removed
-                    );
-                }
-            }
+        if !self.awaiting_length || (song.bid, song.sid) != (bid, sid) {
+            return;
         }
-
-        Ok(Some(SearchPlan {
-            ident,
-            query,
-            generation,
-        }))
+        self.awaiting_length = false;
+        song.length = length;
+        if self.state == LyricState::Ok {
+            self.push_now().await;
+        }
+        self.publish_state().await;
+        self.schedule_load();
     }
 
-    async fn search_sources(plan: &SearchPlan) -> HashMap<&'static str, Vec<SongInfo>> {
-        Self::search_raw(&plan.query).await
+    pub(crate) async fn song_clean(&mut self) {
+        self.replace_song(None);
+        Self::broadcast_clear().await;
+        self.publish_state().await;
     }
 
-    async fn publish_candidates(
-        plan: &SearchPlan,
-        results: HashMap<&'static str, Vec<SongInfo>>,
-    ) -> bool {
-        let ident = plan.ident.clone();
-        let query = plan.query.clone();
-        let generation = plan.generation;
-        let title = plan.ident.title.clone();
-        LYRIC_SERVICE
-            .call(move |svc| {
-                Box::pin(async move {
-                    if !svc.generation_matches(generation) {
-                        debug!(
-                            "丢弃过期候选: {} 的代次 {} != 当前 {}",
-                            title, generation, svc.generation
-                        );
-                        return false;
-                    }
-                    match &svc.now_ident {
-                        Some(cur) if cur == &ident => {}
-                        _ => {
-                            debug!("丢弃无主候选: {}", title);
-                            return false;
-                        }
-                    }
-                    svc.set_candidates(query, results);
-                    true
-                })
-            })
-            .await
-    }
-    async fn commit_search(
+    pub(crate) async fn clear_display(
         &mut self,
-        plan: SearchPlan,
-        _results: HashMap<&'static str, Vec<SongInfo>>,
-        lyric: Option<Lyric>,
-    ) -> Result<()> {
-        let generation = plan.generation;
-        if !self.generation_matches(generation) {
-            debug!(
-                "丢弃过期搜索结果: {} 的代际 {} != 当前 {}",
-                plan.ident.title, generation, self.generation
-            );
-            return Ok(());
+        expected: Option<SongTicket>,
+        clear_cache: bool,
+    ) -> Result<u64> {
+        if let Some(target) = expected {
+            self.validate(target)?;
         }
-        match &self.now_ident {
-            Some(ident) if ident == &plan.ident => {}
-            _ => {
-                debug!("丢弃无主搜索结果: {}", plan.ident.title);
-                return Ok(());
-            }
+        let removed = if clear_cache {
+            let target =
+                expected.ok_or_else(|| Error::InvalidParam("清理缓存需要提供歌曲身份".into()))?;
+            super::cache_service::delete_for_song(target.bid, target.sid).await?
+        } else {
+            0
+        };
+        self.invalidate();
+        self.clear_state();
+        self.cleared = true;
+        if self.song.is_some() && self.state != LyricState::Blocked {
+            self.state = LyricState::Cleared;
         }
+        Self::broadcast_clear().await;
+        self.publish_state().await;
+        Ok(removed)
+    }
 
-        if self.now_lyric.is_some() {
-            return Ok(());
-        }
-        if let Some(lyric) = lyric {
-            if let Some(save_key) = self.now_save_cache.as_ref()
-                && let Err(err) = Self::save_lyric(save_key, &lyric).await
-            {
-                error!("存储缓存异常: {err}");
-            }
+    async fn show(&mut self, lyric: Lyric) {
+        if self.state != LyricState::Blocked {
+            self.state = LyricState::Ok;
             self.now_lyric = Some(Arc::new(lyric));
             self.push_now().await;
         }
-        Ok(())
+        self.publish_state().await;
     }
 
-    pub async fn apply_uploaded_lyric(&mut self, expect_sid: i32, lyric: Lyric) -> Result<()> {
-        match self.now_ident.as_ref() {
-            Some(ident) if ident.sid == expect_sid => {}
-            _ => return Err(Error::Runtime(STALE_REQUEST.into())),
-        }
-
-        if let Some(save_key) = self.now_save_cache.as_ref() {
-            Self::save_lyric(save_key, &lyric)
-                .await
-                .inspect_err(|err| error!("存储缓存异常: {err}"))
-                .ok();
-        }
-
-        self.now_lyric = Some(Arc::new(lyric));
-        self.push_now().await;
-        Ok(())
+    fn setting(key: &str, value: Option<Value>) -> WebSocketMessage {
+        let mut payload = SettingPayload::new(key.to_owned());
+        payload.value = value;
+        payload.into()
     }
 
-    pub async fn reload_current() {
-        let plan = LYRIC_SERVICE
-            .call(|svc| {
-                Box::pin(async move {
-                    let Some(song) = svc.now_save_cache.clone() else {
-                        return Ok(None);
-                    };
-                    svc.begin_song(song).await
-                })
-            })
-            .await;
-        match plan {
-            Ok(plan) => {
-                if let Err(err) = Self::load_plan(plan).await {
-                    error!("重新加载当前歌失败: {err}");
-                }
-            }
-            Err(err) => error!("重新加载当前歌失败: {err}"),
-        }
-    }
-
-    async fn try_source_lyric<S: LyricSource + 'static>(
-        &mut self,
-        source: &'static S,
-        title: &str,
-        length: u32,
-        artist: &str,
-    ) -> Result<bool> {
-        let search_success = self
-            .search_and_set_lyric(source, title, length, artist)
-            .await?;
-        if !search_success {
-            return Ok(false);
-        }
-
-        debug!("通过网络加载 {title}");
-
-        {
-            let Some(lyric) = &self.now_lyric else {
-                return Ok(false);
-            };
-            let Some(save_key) = &self.now_save_cache else {
-                return Ok(false);
-            };
-            match Self::save_lyric(save_key, lyric).await {
-                Ok(_) | Err(Error::LyricParse(_)) => debug!("记录到缓存 {title}"),
-                Err(err) => error!("存储缓存异常: {}", err),
-            }
-        }
-
-        self.push_now().await;
-        Ok(true)
-    }
-
-    pub fn clear_state(&mut self) {
-        self.now_lyric = None;
-        self.now_index = usize::MAX;
-        self.current_lyric_start_time = -1;
-        self.current_lyric_end_time = -1;
-        self.is_song_changed = true;
-        self.now_time = 0;
-        self.paused = false;
-    }
-
-    pub fn current_frame(&self) -> Option<FrameTime> {
-        let lyric = self.now_lyric.as_ref()?;
-        if lyric.get_lyrics().is_empty() {
-            return None;
-        }
-        Some(self.timing.frame_at(lyric, self.now_time))
-    }
-
-    pub fn get_now_song(&self) -> Option<&OsuSongInfo> {
-        self.now_save_cache.as_ref()
-    }
-
-    pub async fn clear_display(&mut self) {
-        self.cancel_pending_song();
-        self.generation = self.generation.wrapping_add(1);
-        self.clear_state();
-        Self::broadcast_clear().await;
-        Self::broadcast_loading(false).await;
-    }
-
-    fn clear_song(&mut self) {
-        self.clear_state();
-        self.now_save_cache = None;
-        self.now_ident = None;
-        self.timing = LyricTiming::default();
-    }
-
-    pub async fn song_clean(&mut self) {
-        self.cancel_pending_song();
-        self.generation = self.generation.wrapping_add(1);
-        self.clear_song();
-        Self::broadcast_clear().await;
-        Self::broadcast_loading(false).await;
-    }
-
-    pub async fn broadcast_clear() {
-        let clean_message = SettingPayload::new("setClear".to_string());
-        ALL_SESSIONS
-            .send_to_all_client(Into::<WebSocketMessage>::into(clean_message).into())
-            .await;
-    }
-
-    pub async fn broadcast_loading(loading: bool) {
-        let mut message = SettingPayload::new("setLyricLoading".to_string());
-        message.value = Some(Value::Bool(loading));
-        ALL_SESSIONS
-            .send_to_all_client(Into::<WebSocketMessage>::into(message).into())
-            .await;
-    }
-
-    fn apply_frame(&mut self, frame: &FrameTime) {
-        self.now_index = if frame.in_line {
-            frame.current as usize
-        } else {
-            usize::MAX
-        };
-        self.current_lyric_start_time = frame.window_start;
-        self.current_lyric_end_time = frame.window_end;
-        self.is_song_changed = false;
-        self.clock_anchor = (self.now_time, Instant::now());
-    }
-
-    fn display_payload(&self, frame: FrameTime, full: bool) -> LyricPayload {
-        let lyric = if full {
-            self.get_now_all_lyrics()
-                .map(|lines| lines.iter().map(LyricLinePayload::from).collect())
-        } else {
-            None
-        };
-        let duration_ms = if !frame.in_line {
-            None
-        } else if frame.next_time >= 0 {
-            Some(frame.window_end.saturating_sub(frame.window_start))
-        } else {
-            self.now_save_cache
-                .as_ref()
-                .filter(|song| song.length > 0)
-                .map(|song| song.length.saturating_sub(frame.window_start))
-                .filter(|&duration| duration > 0)
-        };
-        LyricPayload {
-            lyric,
-            current: frame.current,
-            next_time: frame.next_time,
-            duration_ms,
-            elapsed_time: if frame.in_line {
-                self.now_time.saturating_sub(frame.window_start).max(0)
-            } else {
-                -1
-            },
-            paused: self.paused,
-            sequence: SequenceType::Up,
-        }
-    }
-
-    async fn push_now(&mut self) {
-        let Some(frame) = self.current_frame() else {
-            return;
-        };
-        self.apply_frame(&frame);
-        let message: WebSocketMessage = self.display_payload(frame, true).into();
-        ALL_SESSIONS.send_to_all_client(message.into()).await;
-    }
-
-    pub fn get_snapshot(&self) -> Option<WebSocketMessage> {
-        Some(self.display_payload(self.current_frame()?, true).into())
-    }
-
-    pub async fn time_next(&mut self, t: i32) -> Result<()> {
-        let previous_time = self.now_time;
-        self.now_time = t.max(0);
-
-        let Some(lyric) = self.now_lyric.as_ref() else {
-            return Ok(());
-        };
-
-        // tosu 只提供播放位置. 同行内仅在暂停, 恢复或累计偏差明显时校时.
-        let (position, instant) = self.clock_anchor;
-        let drift = i64::from(self.now_time - position) - instant.elapsed().as_millis() as i64;
-        let paused = self.now_time == previous_time && (self.paused || drift <= -200);
-        let resync = paused != self.paused || (!paused && drift.abs() >= 200);
-        self.paused = paused;
-
-        if !resync
-            && self.now_time >= self.current_lyric_start_time
-            && self.now_time < self.current_lyric_end_time
-        {
-            return Ok(());
-        }
-
-        let frame = self.timing.frame_at(lyric, self.now_time);
-        let prev_index = self.now_index;
-        let target_index = if frame.in_line {
-            frame.current as usize
-        } else {
-            usize::MAX
-        };
-        let full = self.is_song_changed;
-        self.apply_frame(&frame);
-
-        if !resync && !full && prev_index == target_index {
-            return Ok(());
-        }
-
-        let mut ws_lyric = self.display_payload(frame, full);
-        ws_lyric.sequence = if prev_index < target_index {
-            SequenceType::Down
-        } else {
-            SequenceType::Up
-        };
-
-        let message: WebSocketMessage = ws_lyric.into();
-        ALL_SESSIONS.send_to_all_client(message.into()).await;
-        Ok(())
-    }
-
-    fn clear_cache(&mut self) {
-        self.is_song_changed = true;
-        self.candidate_query = MatchQuery::default();
-        for songs in self.music_cache.values_mut() {
-            songs.clear();
-        }
-    }
-
-    async fn search_and_set_lyric<S: LyricSource + 'static>(
-        &mut self,
-        source: &'static S,
-        title: &str,
-        length: u32,
-        artist: &str,
-    ) -> Result<bool> {
-        let cache = &mut self.music_cache;
-        let Some(songs_to_search) = cache.get_mut(source.name()) else {
-            return Ok(false);
-        };
-
-        if songs_to_search.is_empty() {
-            return Ok(false);
-        }
-
-        let lyric_result = source
-            .search_lyrics(songs_to_search, title, length, artist)
-            .await?;
-
-        if let Some(lyric) = lyric_result {
-            self.now_lyric = Some(Arc::new(lyric.try_into()?));
-            return Ok(true);
-        }
-
-        Ok(false)
-    }
-
-    pub async fn get_search_result(&self) -> Value {
-        use serde_json::map::Map;
-        let mut result: Map<String, Value> = Map::new();
-        let cache_map = &self.music_cache;
-
-        let qq_key = QQ_LYRIC_SOURCE.name().to_string();
-        let netease_key = NETEASE_LYRIC_SOURCE.name().to_string();
-        Self::search_result_to_json(cache_map, qq_key, &mut result);
-        Self::search_result_to_json(cache_map, netease_key, &mut result);
-        Value::Object(result)
-    }
-
-    fn search_result_to_json(
-        data: &HashMap<&'static str, Vec<SongInfo>>,
-        key: String,
-        result: &mut serde_json::map::Map<String, Value>,
-    ) {
-        let Some(data_vec) = data.get(key.as_str()) else {
-            return;
-        };
-        let data_vec = data_vec
-            .iter()
-            .map(serde_json::to_value)
-            .filter_map(std::result::Result::ok)
-            .collect::<Vec<Value>>();
-        result.insert(key, Value::Array(data_vec));
-    }
-
-    pub async fn set_song_by_key(&mut self, key_info: &SongInfoKey) -> Result<()> {
-        let Some(source) = LyricSourceEnum::get_by_name(key_info.source_type.as_ref()) else {
-            return Err(format!("no source type is {}", key_info.source_type).into());
-        };
-        let lyric = source.fetch_lyrics(key_info.key.as_ref()).await?;
-        let lyric = TryInto::<Lyric>::try_into(lyric)?;
-        if let Some(save_key) = &self.now_save_cache {
-            Self::save_lyric(save_key, &lyric)
-                .await
-                .inspect_err(|err| error!("存储缓存异常: {}", err))
-                .ok();
-        }
-        self.now_lyric = Some(Arc::new(lyric));
-        self.push_now().await;
-        Ok(())
-    }
-
-    pub async fn set_manual_lyric(&mut self, lyric_text: &str) -> Result<()> {
-        let Some(key) = self.now_save_cache.as_ref() else {
-            return Err("当前没有播放歌曲, 无法上传歌词".into());
-        };
-
-        let lyric = Lyric::parse(lyric_text, None, None)?;
-
-        Self::save_lyric(key, &lyric)
-            .await
-            .inspect_err(|err| error!("存储缓存异常: {}", err))
-            .ok();
-
-        self.now_lyric = Some(Arc::new(lyric));
-        self.push_now().await;
-        Ok(())
-    }
-
-    pub fn get_now_all_lyrics(&self) -> Option<&[LyricLine]> {
-        self.now_lyric.as_ref().map(|lyric| lyric.get_lyrics())
-    }
-
-    pub async fn set_block(&mut self, block: bool) -> Result<()> {
-        let Some(key) = self.now_save_cache.as_ref() else {
-            return Err("no save cache is set".into());
-        };
-        let bid = key.bid as i32;
-        let sid = key.sid as i32;
-        let title = &key.title_unicode;
-
-        if block {
-            LyricBlockEntity::upsert(SCOPE_BID, &bid.to_string(), title, sid, "").await?;
-            self.clear_state();
-            Self::broadcast_clear().await;
-        } else {
-            LyricBlockEntity::delete_by_scope_value(SCOPE_BID, &bid.to_string()).await?;
-        }
-        Ok(())
-    }
-
-    pub async fn set_timing(
-        &mut self,
-        bid: Option<i32>,
-        change: TimingChange,
-    ) -> Result<LyricTiming> {
-        let Some(song) = &self.now_ident else {
-            return Err("no_song:当前没有播放中的歌曲".into());
-        };
-        if bid.is_some_and(|bid| bid != song.bid) {
-            return Err(STALE_REQUEST.into());
-        }
-        let mut timing = self.timing;
-        match change {
-            TimingChange::Offset(offset) => timing.offset = offset,
-            TimingChange::Speed(speed) => {
-                if !(0.25..=4.0).contains(&speed) {
-                    return Err("歌词倍速应在 0.25 到 4 之间".into());
-                }
-                timing.speed = speed;
-            }
-        }
-
-        LyricConfigEntity::save_timing(song.bid, song.sid, &song.title, timing).await?;
-        self.timing = timing;
-        self.push_now().await;
-        Ok(timing)
-    }
-
-    async fn save_lyric(this: &OsuSongInfo, lyric: &Lyric) -> Result<()> {
-        LyricCacheEntity::save(
-            this.sid as i32,
-            this.bid as i32,
-            this.title_unicode.as_ref(),
-            this.length,
-            lyric,
-        )
-        .await
-    }
-
-    pub async fn get_all_block_list(&self) -> Result<Vec<BlockItem>> {
-        Ok(LyricBlockEntity::list_all()
-            .await?
-            .into_iter()
-            .map(|rule| {
-                let numeric = rule.value.parse::<i64>().unwrap_or(0).max(0) as u32;
-                let (bid, sid) = match rule.scope.as_str() {
-                    SCOPE_BID => (numeric, rule.sid.max(0) as u32),
-                    SCOPE_SID => (0, numeric),
-                    _ => (0, 0),
-                };
-                BlockItem {
-                    bid,
-                    sid,
-                    title: rule.title,
-                }
-            })
-            .collect())
-    }
-
-    pub async fn ticket() -> (u64, Option<SongIdent>) {
-        LYRIC_SERVICE
-            .call(|svc| Box::pin(async move { (svc.generation, svc.now_ident.clone()) }))
-            .await
-    }
-
-    pub async fn all_candidates(&self) -> Vec<(&'static str, SongInfo)> {
-        let cache = &self.music_cache;
-        let mut out = Vec::new();
-        for (name, list) in cache.iter() {
-            for song in list {
-                out.push((*name, song.clone()));
-            }
-        }
-        out
-    }
-
-    async fn candidate_list(&self) -> CandidateList {
-        CandidateList {
-            query: self.candidate_query.clone(),
-            songs: self.all_candidates().await,
-        }
-    }
-
-    fn set_candidates(
-        &mut self,
-        query: MatchQuery,
-        mut results: HashMap<&'static str, Vec<SongInfo>>,
-    ) {
-        self.candidate_query = query;
-        for (name, songs) in &mut self.music_cache {
-            *songs = results.remove(*name).unwrap_or_default();
-        }
-    }
-
-    pub(crate) async fn search_now(
-        title: Option<String>,
-        artist: Option<String>,
-    ) -> Result<CandidateList> {
-        let (generation, query) = LYRIC_SERVICE
-            .call(move |svc| {
-                Box::pin(async move {
-                    let current = svc.get_now_song();
-                    let query = match title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                        Some(title) => MatchQuery::new(
-                            title,
-                            artist.as_deref().unwrap_or_default(),
-                            current.map_or(0, |s| s.length.max(0) as u32),
-                        ),
-                        None => MatchQuery::for_song(current.ok_or_else(|| {
-                            Error::Runtime("no_song:当前没有播放中的歌曲, 无法搜索".into())
-                        })?),
-                    };
-                    Ok::<_, Error>((svc.generation(), query))
-                })
-            })
-            .await?;
-        let results = Self::search_raw(&query).await;
-        LYRIC_SERVICE
-            .call(move |svc| {
-                Box::pin(async move {
-                    if !svc.generation_matches(generation) {
-                        return Err(Error::Runtime(STALE_REQUEST.into()));
-                    }
-                    svc.set_candidates(query, results);
-                    Ok(svc.candidate_list().await)
-                })
-            })
-            .await
-    }
-
-    fn spawn_sources(query: &MatchQuery) -> JoinSet<Option<(&'static str, Vec<SongInfo>)>> {
-        let mut tasks = JoinSet::new();
-        for name in [QQ_LYRIC_SOURCE.name(), NETEASE_LYRIC_SOURCE.name()] {
-            let query = query.clone();
-            tasks.spawn(async move {
-                let source = LyricSourceEnum::get_by_name(name)?;
-                let start = Instant::now();
-                match AssertUnwindSafe(query.search(&source)).catch_unwind().await {
-                    Ok(Ok(songs)) => {
-                        debug!(
-                            "[perf] (2) {name} 搜索完成 耗时={}ms 候选={}",
-                            start.elapsed().as_millis(),
-                            songs.len()
-                        );
-                        Some((name, songs))
-                    }
-                    Ok(Err(err)) => {
-                        debug!("{name} 搜索失败: {err}");
-                        None
-                    }
-                    Err(_) => {
-                        error!("{name} 搜索发生 panic, 忽略该源");
-                        None
-                    }
-                }
-            });
-        }
-        tasks
-    }
-
-    async fn search_raw(query: &MatchQuery) -> HashMap<&'static str, Vec<SongInfo>> {
-        let mut tasks = Self::spawn_sources(query);
-        let mut out = HashMap::with_capacity(2);
-        while let Some(res) = tasks.join_next().await {
-            match res {
-                Ok(Some((name, songs))) => {
-                    out.insert(name, songs);
-                }
-                Ok(None) => {}
-                Err(err) => error!("歌词源搜索任务异常: {err}"),
-            }
-        }
-        out
-    }
-
-    pub async fn apply_source_lyric(
-        &mut self,
-        generation: u64,
-        expect_sid: i32,
-        lyric: Lyric,
-    ) -> Result<()> {
-        if !self.generation_matches(generation) {
-            return Err(Error::Runtime(STALE_REQUEST.into()));
-        }
-        match self.now_ident.as_ref() {
-            Some(ident) if ident.sid == expect_sid => {}
-            _ => return Err(Error::Runtime(STALE_REQUEST.into())),
-        }
-
-        if let Some(save_key) = self.now_save_cache.as_ref() {
-            Self::save_lyric(save_key, &lyric)
-                .await
-                .inspect_err(|err| error!("存储缓存异常: {err}"))
-                .ok();
-        }
-        self.now_lyric = Some(Arc::new(lyric));
-        self.push_now().await;
-        Ok(())
-    }
-
-    // 换源会立即重载，不能设置持续清屏抑制。
-    pub async fn clear_display_bump(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.clear_state();
-        Self::broadcast_clear().await;
-    }
-
-    pub async fn get_cache_count(&self) -> Result<u64> {
-        LyricCacheEntity::all_count().await
-    }
-
-    pub async fn clear_all_cache(&self) -> Result<u64> {
-        LyricCacheEntity::delete_all().await
-    }
-}
-
-impl Default for LyricService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[tokio::test]
-    async fn rejected_search_does_not_modify_candidates() {
-        for stale_generation in [false, true] {
-            let mut service = LyricService::new();
-            service.now_ident = Some(SongIdent::from_song(&song(1, 100, "current")));
-            let plan = SearchPlan {
-                ident: SongIdent::from_song(&song(2, 200, "other")),
-                query: MatchQuery::default(),
-                generation: if stale_generation { 1 } else { 0 },
-            };
-            let results = HashMap::from([(
-                QQ_LYRIC_SOURCE.name(),
-                vec![SongInfo {
-                    title: "stale".into(),
-                    artist: String::new(),
-                    album: String::new(),
-                    length: 0,
-                    key: "stale".into(),
-                }],
-            )]);
-            service
-                .commit_search(plan, results, Some(lyric_3()))
-                .await
-                .unwrap();
-            assert!(service.all_candidates().await.is_empty());
-            assert!(service.now_lyric.is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn cleared_candidates_keep_both_source_keys() {
-        let mut service = LyricService::new();
-        service
-            .music_cache
-            .get_mut(QQ_LYRIC_SOURCE.name())
-            .unwrap()
-            .push(SongInfo {
-                title: "candidate".into(),
-                artist: String::new(),
-                album: String::new(),
-                length: 0,
-                key: "candidate".into(),
-            });
-        assert_eq!(service.all_candidates().await.len(), 1);
-        service.clear_cache();
-        let result = service.get_search_result().await;
-        assert_eq!(result.as_object().unwrap().len(), 2);
-        for source in [QQ_LYRIC_SOURCE.name(), NETEASE_LYRIC_SOURCE.name()] {
-            assert_eq!(result[source], serde_json::json!([]));
-        }
-    }
-
-    fn lyric_3() -> Lyric {
-        Lyric::parse("[00:01.00]a\n[00:03.00]b\n[00:05.00]c", None, None).expect("测试歌词应能解析")
-    }
-
-    fn in_window(frame: &FrameTime, t: i32) -> bool {
-        t >= frame.window_start && t < frame.window_end
-    }
-
-    fn target_index(frame: &FrameTime) -> usize {
-        if frame.in_line {
-            frame.current as usize
-        } else {
-            usize::MAX
-        }
-    }
-
-    #[test]
-    fn before_first_line() {
-        let lyric = lyric_3();
-        let f = LyricTiming::default().frame_at(&lyric, 500);
-        assert_eq!(f.current, 0);
-        assert!(!f.in_line, "首行之前不应锁定下标");
-        assert_eq!(f.next_time, 500, "next_time 应为距离首行的剩余时长");
-        assert_eq!(f.window_start, BEFORE_FIRST_LINE);
-        assert_eq!(f.window_end, 1000);
-    }
-
-    #[test]
-    fn before_first_line_window_does_not_swallow_first_line() {
-        let lyric = lyric_3();
-        let before = LyricTiming::default().frame_at(&lyric, 500);
-        assert!(in_window(&before, 500));
-        assert!(
-            !in_window(&before, 1000),
-            "到达首行起点时必须离开窗口, 才能重新推送"
-        );
-    }
-
-    #[test]
-    fn entering_first_line_counts_as_change() {
-        let lyric = lyric_3();
-        let mut service = LyricService::new();
-        service.now_lyric = Some(Arc::new(lyric));
-
-        let before = {
-            let lyric = service.now_lyric.as_ref().unwrap();
-            LyricTiming::default().frame_at(lyric, 500)
-        };
-        service.apply_frame(&before);
-        assert_eq!(service.now_index, usize::MAX);
-        assert!(!service.is_song_changed, "apply_frame 应清掉待下发标志");
-
-        let at_first = {
-            let lyric = service.now_lyric.as_ref().unwrap();
-            LyricTiming::default().frame_at(lyric, 1000)
-        };
-        assert_eq!(at_first.current, 0);
-        assert_eq!(at_first.next_time, 2000);
-        assert_ne!(
-            service.now_index,
-            target_index(&at_first),
-            "进入首行必须被识别为状态变化"
-        );
-    }
-
-    #[test]
-    fn next_time_is_remaining_ms() {
-        let lyric = lyric_3();
-        let on_start = LyricTiming::default().frame_at(&lyric, 1000);
-        assert_eq!(on_start.current, 0);
-        assert_eq!(on_start.next_time, 2000);
-
-        let mid_line = LyricTiming::default().frame_at(&lyric, 2200);
-        assert_eq!(mid_line.current, 0);
-        assert_eq!(mid_line.next_time, 800, "行中应返回剩余时长");
-    }
-
-    #[test]
-    fn window_boundary_is_half_open() {
-        let lyric = lyric_3();
-        let prev = LyricTiming::default().frame_at(&lyric, 2999);
-        assert_eq!(prev.current, 0);
-        assert!(
-            !in_window(&prev, 3000),
-            "t == window_end 必须离开窗口, 否则边界会被吞掉"
-        );
-
-        let at_boundary = LyricTiming::default().frame_at(&lyric, 3000);
-        assert_eq!(at_boundary.current, 1);
-    }
-
-    #[test]
-    fn seek_forward_backward_and_last_line() {
-        let lyric = lyric_3();
-
-        let back = LyricTiming::default().frame_at(&lyric, 1500);
-        assert_eq!(back.current, 0);
-        assert_eq!(back.next_time, 1500);
-
-        let last = LyricTiming::default().frame_at(&lyric, 6000);
-        assert_eq!(last.current, 2);
-        assert_eq!(last.next_time, -1);
-        assert_eq!(last.window_end, i32::MAX);
-        assert!(in_window(&last, 6000));
-    }
-
-    #[test]
-    fn clear_state_invalidates_window() {
-        let mut service = LyricService::new();
-        service.now_lyric = Some(Arc::new(lyric_3()));
-        let f = LyricTiming::default().frame_at(service.now_lyric.as_ref().unwrap(), 3000);
-        service.apply_frame(&f);
-
-        service.clear_state();
-        assert_eq!(service.now_index, usize::MAX);
-        assert!(service.is_song_changed);
-        assert!(service.now_lyric.is_none());
-        assert_eq!(service.now_time, 0);
-        assert!(
-            !in_window(
-                &FrameTime {
-                    current: 0,
-                    next_time: 0,
-                    window_start: service.current_lyric_start_time,
-                    window_end: service.current_lyric_end_time,
-                    in_line: false,
-                },
-                0
+    fn state_messages(&self) -> [WebSocketMessage; 2] {
+        let song = self.song.as_ref();
+        [
+            Self::setting(
+                "setLyricLoading",
+                Some(json!(self.state == LyricState::Loading)),
             ),
-            "清空后的窗口不应包含任何播放进度"
-        );
+            Self::setting(
+                "setLyricState",
+                Some(json!({
+                    "bid": song.map(|s| s.bid), "sid": song.map(|s| s.sid),
+                    "generation": self.generation, "state": self.state,
+                })),
+            ),
+        ]
     }
 
-    #[test]
-    fn refresh_uses_latest_progress() {
-        let lyric = lyric_3();
-        let f = LyricTiming::default().frame_at(&lyric, 3200);
-        assert_eq!(f.current, 1);
-        assert_eq!(f.next_time, 1800);
+    async fn broadcast_clear() {
+        ALL_SESSIONS
+            .send_to_all_client(Self::setting("setClear", None).into())
+            .await;
     }
 
-    fn song(bid: i64, sid: i64, title: &str) -> OsuSongInfo {
-        OsuSongInfo {
-            bid,
-            sid,
-            length: 100_000,
-            now: 0,
-            artist: "artist".into(),
-            artist_unicode: "artist".into(),
-            title: title.into(),
-            title_unicode: title.into(),
-            source: String::new(),
+    async fn publish_state(&self) {
+        for message in self.state_messages() {
+            ALL_SESSIONS.send_to_all_client(message.into()).await;
         }
     }
 
-    #[test]
-    fn identity_is_bid_not_title() {
-        let a = SongIdent::from_song(&song(1, 100, "Lemon"));
-        let b = SongIdent::from_song(&song(2, 200, "Lemon"));
-        assert_ne!(a, b, "标题相同不能判定为同一首歌");
-
-        let a2 = SongIdent::from_song(&song(1, 100, "Lemon"));
-        assert_eq!(a, a2, "bid 相同即同一首歌");
+    fn candidates_ready(&self) -> WebSocketMessage {
+        Self::setting("setCandidatesReady", Some(json!(self.ticket())))
     }
 
-    #[test]
-    fn identity_ignores_artist_and_length() {
-        let mut other = song(1, 100, "Lemon");
-        other.artist = "别的艺术家".into();
-        other.length = 999;
-        assert_eq!(
-            SongIdent::from_song(&song(1, 100, "Lemon")),
-            SongIdent::from_song(&other)
-        );
-    }
-
-    #[test]
-    fn generation_advances_on_every_state_change() {
-        let mut service = LyricService::new();
-        let g0 = service.generation();
-        service.clear_display_sync();
-        assert!(service.generation() > g0, "清屏必须换代");
-
-        let g1 = service.generation();
-        service.clear_state();
-        assert_eq!(
-            service.generation(),
-            g1,
-            "clear_state 只是内部重置, 不应自行换代(否则 begin_song 的校验会自相矛盾)"
-        );
-    }
-
-    #[test]
-    fn stale_generation_is_rejected() {
-        let mut service = LyricService::new();
-        service.clear_display_sync();
-        let stale = service.generation();
-        service.clear_display_sync();
-
-        assert_ne!(stale, service.generation());
-        assert!(!service.generation_matches(stale), "旧代际必须被判为过期");
-    }
-
-    #[test]
-    fn generation_is_monotonic() {
-        let mut service = LyricService::new();
-        let mut prev = service.generation();
-        for _ in 0..5 {
-            service.clear_display_sync();
-            assert!(service.generation() > prev);
-            prev = service.generation();
+    pub(crate) async fn send_snapshot(&self, key: &str) {
+        let frame = match self.current_frame() {
+            Some(frame) => self.display_payload(frame, true).into(),
+            None => Self::setting("setClear", None),
+        };
+        ALL_SESSIONS.send_message(key, frame.into()).await;
+        for message in self.state_messages() {
+            ALL_SESSIONS.send_message(key, message.into()).await;
+        }
+        if self.auto_candidates.is_some() && self.song.is_some() {
+            ALL_SESSIONS
+                .send_message(key, self.candidates_ready().into())
+                .await;
         }
     }
 }

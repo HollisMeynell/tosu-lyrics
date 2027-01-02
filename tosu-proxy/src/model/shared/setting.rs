@@ -283,7 +283,7 @@ pub const ALL_SETTING_KEYS: [SettingKey; 10] = [
 ];
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error::Runtime(message.into())
+    Error::InvalidParam(message.into())
 }
 
 fn validate_color(value: &str) -> Result<()> {
@@ -362,13 +362,9 @@ fn validate_font_shape(shape: &FontShapeSettings) -> Result<()> {
 }
 
 impl LyricSettings {
-    pub async fn load() -> Self {
-        let Some(raw) = SettingEntity::get_config(SETTINGS_DB_KEY)
-            .await
-            .ok()
-            .flatten()
-        else {
-            return Self::default();
+    pub async fn load() -> Result<Self> {
+        let Some(raw) = SettingEntity::get_config(SETTINGS_DB_KEY).await? else {
+            return Ok(Self::default());
         };
         match crate::util::to_json::<Self>(&raw) {
             Ok(mut settings) => {
@@ -376,11 +372,11 @@ impl LyricSettings {
                 if settings.motion.validate().is_err() {
                     settings.motion = MotionSettings::default();
                 }
-                settings
+                Ok(settings)
             }
             Err(err) => {
-                tracing::error!("设置解析失败，回退默认值: {err}");
-                Self::default()
+                tracing::error!("设置解析失败, 回退默认值: {err}");
+                Ok(Self::default())
             }
         }
     }

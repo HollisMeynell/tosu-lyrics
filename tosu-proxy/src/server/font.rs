@@ -1,6 +1,5 @@
 use super::MAX_UPLOAD_BODY;
 use crate::config::{CONFIG_ENDPOINT_FONT, CONFIG_ENDPOINT_FONT_LIST, CONFIG_ENDPOINT_FONT_UPLOAD};
-use crate::error::Error;
 use crate::model::http::font::{FontListResponse, UploadFontResponse};
 use crate::server::response::{CODE_INVALID_PARAM, render_error, render_service_error};
 use crate::service::font_service;
@@ -19,8 +18,10 @@ fn font_content_type(bytes: &[u8]) -> &'static str {
 
 #[handler]
 async fn font_list(res: &mut Response) {
-    let items = font_service::list_fonts();
-    res.render(Json(FontListResponse { items }));
+    match font_service::list_fonts().await {
+        Ok(items) => res.render(Json(FontListResponse { items })),
+        Err(err) => render_service_error(res, err),
+    }
 }
 
 #[handler]
@@ -34,17 +35,20 @@ async fn download_font(req: &mut Request, res: &mut Response) {
         );
         return;
     };
-    let Some(bytes) = font_service::load(&name).await else {
-        render_error(
-            res,
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!("字体 {name} 不存在"),
-        );
-        return;
+    let (bytes, version) = match font_service::load(&name).await {
+        Ok(Some(font)) => font,
+        Ok(None) => {
+            return render_error(
+                res,
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("字体 {name} 不存在"),
+            );
+        }
+        Err(err) => return render_service_error(res, err),
     };
 
-    let has_version = req.queries().contains_key("v");
+    let has_version = req.query::<String>("v").as_deref() == Some(version.as_str());
     let header = res.headers_mut();
     let _ = header.insert(CONTENT_TYPE, font_content_type(&bytes).parse().unwrap());
     let cache_control = if has_version {
@@ -87,35 +91,11 @@ async fn upload_font(req: &mut Request, res: &mut Response) {
 
     let bytes = match tokio::fs::read(&uploaded_path).await {
         Ok(b) => b,
-        Err(err) => {
-            render_error(
-                res,
-                StatusCode::BAD_REQUEST,
-                CODE_INVALID_PARAM,
-                format!("读取上传文件失败: {err}"),
-            );
-            return;
-        }
+        Err(err) => return render_service_error(res, err.into()),
     };
 
-    match font_service::save(&bytes).await {
+    match font_service::save(bytes).await {
         Ok(font) => res.render(Json(UploadFontResponse { ok: true, font })),
-        Err(Error::Runtime(message)) => {
-            let (code, text) = match message.split_once(':') {
-                Some(("invalid_param", rest)) => (CODE_INVALID_PARAM, rest),
-                _ => ("internal", message.as_str()),
-            };
-            render_error(
-                res,
-                if code == CODE_INVALID_PARAM {
-                    StatusCode::BAD_REQUEST
-                } else {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                },
-                code,
-                text,
-            )
-        }
         Err(err) => render_service_error(res, err),
     }
 }

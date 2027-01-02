@@ -1,38 +1,11 @@
-import { createEffect, on, onMount, Show } from "solid-js";
+import { Show } from "solid-js";
 import CurrentLyrics from "./CurrentLyrics";
 import LrcUpload from "./LrcUpload";
 import { createLyricsContentController } from "@/hooks/useLyricsContent";
-import { lyrics } from "@/stores/lyricStore";
 
 export default function Content() {
     const controller = createLyricsContentController();
 
-    onMount(async () => {
-        await controller.loadCurrent();
-    });
-
-    // 歌词列表变化（换歌 / 重新加载）后刷新当前歌词数据，预览区随之更新。
-    // 复用页面已有的加载函数，不新增接口、也不轮询。
-    createEffect(
-        on(
-            () => lyrics(),
-            () => {
-                void controller.loadCurrent();
-            },
-            { defer: true }
-        )
-    );
-
-    // `current()` 更新后只负责结束"搜索结果预览"，避免把上一首的预览留在新歌上。
-    createEffect(
-        on(
-            () => controller.current()?.song?.sid,
-            () => {
-                controller.clearPreview();
-            },
-            { defer: true }
-        )
-    );
     return (
         <div class="flex flex-col gap-4 min-w-0 md:h-full">
             <div class="header space-x-4">
@@ -66,8 +39,7 @@ export default function Content() {
 
             <CurrentLyrics controller={controller} />
 
-            {/* 歌词上传：页面底部，上传 .lrc 覆盖当前歌曲的歌词 */}
-            <LrcUpload />
+            <LrcUpload controller={controller} />
         </div>
     );
 }

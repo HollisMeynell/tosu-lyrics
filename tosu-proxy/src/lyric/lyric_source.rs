@@ -1,13 +1,12 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::ops::Index;
 
 mod parse {
     use regex::Regex;
     use std::sync::LazyLock;
 
     static REG_LYRIC_LINE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[(\d+):(\d+[.:]\d+)](.+)").unwrap());
+        LazyLock::new(|| Regex::new(r"\[([0-9]+):([0-9]+(?:[.:][0-9]+)?)](.+)").unwrap());
 
     pub(super) struct LyricRawLine {
         /// 秒
@@ -33,13 +32,9 @@ mod parse {
         let mut line_buffer = String::new();
         let mut result = vec![];
         fn parse_line(text: &str, data: &mut Vec<LyricRawLine>) {
-            let b = REG_LYRIC_LINE.captures(text);
-            if b.is_none() {
-                return;
+            if let Some(caps) = REG_LYRIC_LINE.captures(text) {
+                data.push(parse_lyric_line(&caps));
             }
-            let caps = b.unwrap();
-            let line = parse_lyric_line(&caps);
-            data.push(line);
         }
         for char in lyric_text.chars() {
             if char == '\n' {
@@ -68,7 +63,7 @@ pub struct LyricLine {
     pub translation: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lyric {
     lyrics: Vec<LyricLine>,
     /// 秒
@@ -88,7 +83,7 @@ impl Default for Lyric {
 
 impl Lyric {
     pub fn from_json_cache(json: &[u8]) -> Result<Self> {
-        let mut lyrics: Vec<LyricLine> = serde_json::from_slice(json)?;
+        let lyrics: Vec<LyricLine> = serde_json::from_slice(json)?;
         if lyrics.is_empty() {
             return Err(Error::from("缓存无效"));
         }
@@ -110,6 +105,22 @@ impl Lyric {
         Ok(cache.into_bytes())
     }
 
+    pub(crate) async fn parse_upload(text: String) -> Result<(String, Self)> {
+        tokio::task::spawn_blocking(move || {
+            let lyric = Self::parse(&text, None, None)?;
+            if !lyric
+                .lyrics
+                .iter()
+                .any(|line| line.origin.as_deref().is_some_and(|s| !s.is_empty()))
+            {
+                return Err(Error::LyricParse("没有有效的歌词正文"));
+            }
+            Ok((text, lyric))
+        })
+        .await
+        .map_err(|_| Error::LyricParse("解析任务失败"))?
+    }
+
     pub fn parse(lyric: &str, trans: Option<&str>, title: Option<&str>) -> Result<Self> {
         use parse::*;
         if lyric.trim().is_empty() {
@@ -129,88 +140,41 @@ impl Lyric {
             )
         }
 
+        // 倒序上传时避免逐行插入移动整段歌词, 保持同时间戳的原有覆盖顺序.
+        lyric_lines.sort_by(|a, b| a.time.total_cmp(&b.time));
         let mut lyric = Self::default();
-        for lr in lyric_lines {
-            let lyric = lyric.get_line_mut(lr.time)?;
-            lyric.origin = Some(lr.into())
+        for LyricRawLine { time, line } in lyric_lines {
+            if !time.is_finite() {
+                return Err(Error::LyricParse("invalid time"));
+            }
+            if eq_f32(time, lyric.end_time)
+                && let Some(last) = lyric.lyrics.last_mut()
+            {
+                last.origin = Some(line);
+            } else {
+                lyric.lyrics.push(LyricLine {
+                    time,
+                    origin: Some(line),
+                    translation: None,
+                });
+                lyric.end_time = time;
+            }
         }
-        lyric.cursor = 0;
 
-        if trans.is_none() {
+        let Some(trans) = trans else {
             return Ok(lyric);
-        }
-
-        let trans_lines = parse_lyric_text_raw(trans.unwrap());
-        for tr in trans_lines {
-            let Some(lyric_line) = lyric
-                .lyrics
-                .iter_mut()
-                .find(|line| eq_f32(line.time, tr.time))
-            else {
-                continue;
-            };
-            lyric_line.translation = Some(tr.into());
-        }
-        lyric.cursor = 0;
-        Ok(lyric)
-    }
-
-    fn get_line_mut(&mut self, time: f32) -> Result<&mut LyricLine> {
-        if !time.is_finite() {
-            return Err(Error::LyricParse("invalid time"));
-        }
-
-        if self.lyrics.is_empty() {
-            self.lyrics.push(LyricLine {
-                time,
-                origin: None,
-                translation: None,
-            });
-            self.end_time = time;
-            self.cursor = 0;
-            return self.lyrics.last_mut().ok_or(Error::Impossible);
-        }
-
-        // 时间已经超过最后一条，直接追加
-        if time > self.end_time && !eq_f32(time, self.end_time) {
-            self.lyrics.push(LyricLine {
-                time,
-                origin: None,
-                translation: None,
-            });
-            self.end_time = time;
-            self.cursor = self.lyrics.len() - 1;
-            return self.lyrics.last_mut().ok_or(Error::Impossible);
-        }
-
-        // cursor 无效，从头二分
-        if self.cursor >= self.lyrics.len() {
-            self.cursor = 0;
-        }
-
-        let index = if self.lyrics[self.cursor].time > time {
-            self.lyrics[..self.cursor].partition_point(|line| line.time < time)
-        } else {
-            self.cursor + self.lyrics[self.cursor..].partition_point(|line| line.time < time)
         };
-
-        if index < self.lyrics.len() && eq_f32(self.lyrics[index].time, time) {
-            self.cursor = index;
-            return self.lyrics.get_mut(index).ok_or(Error::Impossible);
+        for tr in parse_lyric_text_raw(trans) {
+            let index = lyric
+                .lyrics
+                .partition_point(|line| line.time < tr.time && !eq_f32(line.time, tr.time));
+            if let Some(line) = lyric.lyrics.get_mut(index)
+                && eq_f32(line.time, tr.time)
+            {
+                line.translation = Some(tr.into());
+            }
         }
-
-        self.lyrics.insert(
-            index,
-            LyricLine {
-                time,
-                origin: None,
-                translation: None,
-            },
-        );
-
-        self.cursor = index;
-
-        self.lyrics.get_mut(index).ok_or(Error::Impossible)
+        Ok(lyric)
     }
 
     /// `time` 时间, 秒

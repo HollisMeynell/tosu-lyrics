@@ -1,6 +1,6 @@
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
-import type { LyricTiming } from "@/types/lyricTypes";
+import type { LyricState, LyricTiming, SongTicket } from "@/types/lyricTypes";
 
 export interface LyricLineDto {
     time: number;
@@ -24,12 +24,15 @@ export interface SourceBinding {
 
 export interface CurrentLyricDto extends LyricTiming {
     song: SongDto;
+    generation: number;
+    hasUpload: boolean;
+    uploadActive: boolean;
     current: number;
     nextTime: number;
     lyric: LyricLineDto[] | null;
-    lyricState: "ok" | "blocked" | "none";
+    lyricState: LyricState;
     blocked: boolean;
-    source: SourceBinding | null;
+    source?: SourceBinding | null;
 }
 
 export interface Candidate {
@@ -44,6 +47,7 @@ export interface Candidate {
 }
 
 export interface CandidateListDto {
+    generation: number;
     total: number;
     items: Candidate[];
 }
@@ -55,11 +59,11 @@ export interface PreviewDto {
     lines: LyricLineDto[];
 }
 
-/**
- * 候选歌词状态：需加载（未检查）→ 无歌词 / 仅原文 / 有翻译。
- * 「无歌词」= 检查完成但没有可用歌词；「仅原文」= 有歌词但没有翻译。
- */
-export type LyricStatus = "no-lyric" | "original-only" | "with-translation";
+export type LyricStatus =
+    | "no-lyric"
+    | "original-only"
+    | "with-translation"
+    | "unavailable";
 
 const LYRICS_URL = `${BACKEND_API_BASE}/lyrics`;
 
@@ -89,7 +93,7 @@ export async function fetchCurrentLyric(): Promise<CurrentLyricDto> {
 
 export async function fetchCandidates(): Promise<CandidateListDto> {
     return jsonOrThrow<CandidateListDto>(
-        await fetch(`${LYRICS_URL}/search-results`)
+        await fetch(`${LYRICS_URL}/search-results?auto=true`)
     );
 }
 
@@ -116,19 +120,33 @@ export async function previewCandidate(
     );
 }
 
-export async function applySource(source: string, key: string): Promise<void> {
+export function songQuery({ bid, sid, generation }: SongTicket) {
+    return new URLSearchParams({
+        bid: String(bid),
+        sid: String(sid),
+        generation: String(generation),
+    });
+}
+
+export async function applySource(
+    ticket: SongTicket,
+    source: string,
+    key: string
+): Promise<void> {
     await jsonOrThrow(
         await fetch(`${LYRICS_URL}/source`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ source, key }),
+            body: JSON.stringify({ source, key, ...ticket }),
         })
     );
 }
 
-export async function clearSource(): Promise<void> {
+export async function clearSource(ticket: SongTicket): Promise<void> {
     await jsonOrThrow(
-        await fetch(`${LYRICS_URL}/source`, { method: "DELETE" })
+        await fetch(`${LYRICS_URL}/source?${songQuery(ticket)}`, {
+            method: "DELETE",
+        })
     );
 }
 
@@ -162,15 +180,18 @@ export async function checkTranslations(
             key: string;
             hasLyric: boolean;
             hasTranslation: boolean;
+            unavailable?: boolean;
         }[];
     };
     return (body.items ?? []).map((item) => ({
         source: item.source,
         key: item.key,
-        status: !item.hasLyric
-            ? "no-lyric"
-            : item.hasTranslation
-              ? "with-translation"
-              : "original-only",
+        status: item.unavailable
+            ? "unavailable"
+            : !item.hasLyric
+              ? "no-lyric"
+              : item.hasTranslation
+                ? "with-translation"
+                : "original-only",
     }));
 }

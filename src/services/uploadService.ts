@@ -1,5 +1,7 @@
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
+import { songQuery } from "@/services/lyricsContentService";
+import type { SongTicket } from "@/types/lyricTypes";
 
 export interface UploadResult {
     ok: boolean;
@@ -30,15 +32,31 @@ async function toApiError(res: Response): Promise<ApiError> {
     return new ApiError(code, message, res.status);
 }
 
-export async function uploadLrc(file: File): Promise<UploadResult> {
+const uploadUrl = (ticket: SongTicket) =>
+    `${BACKEND_API_BASE}/lyrics/upload?${songQuery(ticket)}`;
+
+export async function uploadLrc(
+    ticket: SongTicket,
+    file: File
+): Promise<UploadResult> {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`${BACKEND_API_BASE}/lyrics/upload`, {
+    const res = await fetch(uploadUrl(ticket), {
         method: "POST",
         body: form,
     });
     if (!res.ok) throw await toApiError(res);
     return (await res.json()) as UploadResult;
+}
+
+export async function enableLrc(ticket: SongTicket): Promise<void> {
+    const res = await fetch(uploadUrl(ticket), { method: "PUT" });
+    if (!res.ok) throw await toApiError(res);
+}
+
+export async function deleteLrc(ticket: SongTicket): Promise<void> {
+    const res = await fetch(uploadUrl(ticket), { method: "DELETE" });
+    if (!res.ok) throw await toApiError(res);
 }
 
 export async function fetchFontList(): Promise<FontEntry[]> {

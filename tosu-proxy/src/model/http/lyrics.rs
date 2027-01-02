@@ -67,13 +67,17 @@ pub struct CurrentLyricResponse {
     pub lyric: Vec<LyricLineDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceBinding>,
-    pub lyric_state: &'static str,
+    pub generation: u64,
+    pub has_upload: bool,
+    pub upload_active: bool,
+    pub lyric_state: crate::service::LyricState,
     pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResultsResponse {
+    pub generation: u64,
     pub total: usize,
     pub items: Vec<Candidate>,
 }
@@ -116,6 +120,7 @@ pub struct TranslationCheckItem {
     pub key: String,
     pub has_lyric: bool,
     pub has_translation: bool,
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

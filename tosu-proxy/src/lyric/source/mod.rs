@@ -1,3 +1,4 @@
+mod fetch;
 mod netease;
 mod qq;
 
@@ -74,7 +75,7 @@ macro_rules! static_source {
 
         #[async_trait]
         impl LyricSource for LyricSourceEnum {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 match self {
                     $(Self::$t(source) => source.name()),*
                 }
@@ -87,13 +88,17 @@ macro_rules! static_source {
             }
 
             async fn fetch_lyrics(&self, song_id: &str) -> Result<LyricResult> {
-                match self {
-                    $(Self::$t(source) => source.fetch_lyrics(song_id).await),*
-                }
+                Ok(self.fetch(song_id).await?.raw.clone())
             }
         }
 
         impl LyricSourceEnum {
+            async fn fetch_uncached(&self, song_id: &str) -> Result<LyricResult> {
+                match self {
+                    $(Self::$t(source) => source.fetch_lyrics(song_id).await),*
+                }
+            }
+
             pub fn get_by_name(name: &str) -> Option<Self> {
                 let result = match name {
                     $(name if name == $name.name() => Self::$t(&*$name),)*
@@ -326,6 +331,7 @@ fn version_adjust(query: &str, candidate: &str, title_s: i32) -> i32 {
     if qt == ct { 10 } else { VERSION_CONFLICT }
 }
 
+#[cfg(test)]
 fn is_same_song(anchor: &SongInfo, candidate: &SongInfo) -> bool {
     if anchor.key == candidate.key {
         return true;
@@ -356,13 +362,6 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
         .build()
         .unwrap()
 });
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SongInfoKey {
-    #[serde(rename = "type")]
-    pub source_type: String,
-    pub key: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SongInfo {
@@ -534,7 +533,10 @@ impl MatchQuery {
         ranked
     }
 
-    pub async fn best_lyric(&self, ranked: &[RankedSong<'_>]) -> Option<Lyric> {
+    pub async fn best_lyric(
+        &self,
+        ranked: &[RankedSong<'_>],
+    ) -> Result<Option<(&'static str, String, Lyric)>> {
         let mut counts = HashMap::new();
         let candidates: Vec<_> = ranked
             .iter()
@@ -546,31 +548,46 @@ impl MatchQuery {
             })
             .collect();
         let mut best = None;
+        let mut failure = None;
         let mut best_score = i32::MIN;
         for batch in candidates.chunks(2) {
             if batch[0].score + MAX_QUALITY_BONUS <= best_score {
                 break;
             }
             let fetched = join_all(batch.iter().map(|item| async move {
-                let source = LyricSourceEnum::get_by_name(item.source)?;
-                let raw = source.fetch_lyrics(&item.song.key).await.ok()?;
-                let lyric: Lyric = raw.try_into().ok()?;
-                let quality = lyric_quality(&lyric, self.length)?;
+                let source = LyricSourceEnum::get_by_name(item.source)
+                    .ok_or_else(|| Error::InvalidParam("未知歌词来源".into()))?;
+                source.fetch(&item.song.key).await
+            }))
+            .await;
+            for (item, result) in batch.iter().zip(fetched) {
+                let fetched = match result {
+                    Ok(fetched) => fetched,
+                    Err(Error::NoLyrics) => continue,
+                    Err(err) => {
+                        failure.get_or_insert(err);
+                        continue;
+                    }
+                };
+                let Some(quality) = lyric_quality(&fetched.lyric, self.length) else {
+                    continue;
+                };
                 debug!(
                     "候选 {}:{} 匹配={} 正文={quality}",
                     item.source, item.song.key, item.score
                 );
-                Some((item.score + quality, lyric))
-            }))
-            .await;
-            for (score, lyric) in fetched.into_iter().flatten() {
+                let score = item.score + quality;
                 if score > best_score {
-                    best = Some(lyric);
+                    best = Some((item.source, item.song.key.clone(), fetched));
                     best_score = score;
                 }
             }
         }
-        best
+        match (best, failure) {
+            (Some((source, key, fetched)), _) => Ok(Some((source, key, fetched.lyric.clone()))),
+            (None, Some(err)) => Err(err),
+            (None, None) => Ok(None),
+        }
     }
 }
 
@@ -628,82 +645,37 @@ pub struct LyricResult {
 }
 
 impl LyricResult {
-    fn new() -> Self {
-        Self {
-            lyric: None,
-            trans: None,
+    fn new(lyric: Option<String>, trans: Option<String>) -> Result<Self> {
+        let lyric = lyric.filter(|text| !text.trim().is_empty());
+        let trans = trans.filter(|text| !text.trim().is_empty());
+        if lyric.is_none() && trans.is_none() {
+            return Err(Error::NoLyrics);
         }
+        Ok(Self { lyric, trans })
     }
-    fn is_none(&self) -> bool {
-        self.lyric.is_none() && self.trans.is_none()
+
+    fn parse(&self) -> Result<Lyric> {
+        match (self.lyric.as_deref(), self.trans.as_deref()) {
+            (Some(lyric), trans) => Lyric::parse(lyric, trans, None),
+            (None, Some(trans)) => Lyric::parse(trans, None, None),
+            (None, None) => Err(Error::NoLyrics),
+        }
     }
 }
 
-impl TryInto<Lyric> for LyricResult {
+impl TryFrom<LyricResult> for Lyric {
     type Error = Error;
 
-    fn try_into(self) -> Result<Lyric> {
-        match (self.lyric, self.trans) {
-            (Some(lyric), Some(trans)) => Lyric::parse(&lyric, Some(&trans), None),
-            (Some(lyric), None) => Lyric::parse(&lyric, None, None),
-            (None, Some(trans)) => Lyric::parse(&trans, None, None),
-            (None, None) => Err(Error::from("no lyric")),
-        }
+    fn try_from(raw: LyricResult) -> Result<Self> {
+        raw.parse()
     }
 }
 
 #[async_trait]
-#[allow(clippy::double_must_use)]
 pub trait LyricSource: Send + Sync {
     fn name(&self) -> &str;
     async fn search_music(&self, title: &str) -> Result<Vec<SongInfo>>;
     async fn fetch_lyrics(&self, song_id: &str) -> Result<LyricResult>;
-    fn preferred_song<'a>(
-        songs: &'a [SongInfo],
-        title: &str,
-        length: u32,
-        artist: &str,
-    ) -> Vec<&'a SongInfo> {
-        MatchQuery::new(title, artist, length)
-            .rank(songs.iter().map(|song| ("", song)))
-            .into_iter()
-            .filter(|item| item.eligible)
-            .map(|item| item.song)
-            .collect()
-    }
-
-    async fn search_all_music(&self, title: &str, artist: &str) -> Result<Vec<SongInfo>> {
-        MatchQuery::new(title, artist, NO_LENGTH).search(self).await
-    }
-
-    async fn search_lyrics(
-        &self,
-        song_all: &mut Vec<SongInfo>,
-        title: &str,
-        length: u32,
-        artist: &str,
-    ) -> Result<Option<LyricResult>> {
-        let songs = Self::preferred_song(song_all, title, length, artist);
-        let Some(top) = songs.first() else {
-            return Ok(None);
-        };
-        for song in songs
-            .iter()
-            .filter(|s| is_same_song(top, s))
-            .take(FETCH_LIMIT_PER_SOURCE)
-        {
-            let Ok(raw) = self.fetch_lyrics(&song.key).await else {
-                continue;
-            };
-            if !raw.is_none()
-                && let Ok(lyric) = TryInto::<Lyric>::try_into(raw.clone())
-                && lyric_quality(&lyric, length).is_some()
-            {
-                return Ok(Some(raw));
-            }
-        }
-        Ok(None)
-    }
 }
 
 fn is_short_title(title: &str) -> bool {
@@ -917,10 +889,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires live QQ Music access"]
     async fn test_qq_lyric_source() -> Result<()> {
-        let song_info = QQ_LYRIC_SOURCE.search_all_music(TITLE, ARTIST).await?;
+        let song_info = MatchQuery::new(TITLE, ARTIST, NO_LENGTH)
+            .search(&*QQ_LYRIC_SOURCE)
+            .await?;
         let song = song_info.first().ok_or("not found song")?;
-        let song_name = &song.title;
         let key = &song.key;
         let lyric = QQ_LYRIC_SOURCE.fetch_lyrics(key).await?;
         println!("{song:?}\n{lyric:?}");
@@ -928,10 +902,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires live Netease access"]
     async fn test_netease_lyric_source() -> Result<()> {
-        let song_info = NETEASE_LYRIC_SOURCE.search_all_music(TITLE, ARTIST).await?;
+        let song_info = MatchQuery::new(TITLE, ARTIST, NO_LENGTH)
+            .search(&*NETEASE_LYRIC_SOURCE)
+            .await?;
         let song = song_info.first().ok_or("not found song")?;
-        let song_name = &song.title;
         let key = &song.key;
         let lyric = NETEASE_LYRIC_SOURCE.fetch_lyrics(key).await?;
         println!("{song:?}\n{lyric:?}");

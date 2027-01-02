@@ -59,7 +59,7 @@ function CacheItem(props: {
                 <Button
                     class="w-fit"
                     onClick={() => props.onRemoveTitle(props.item.title)}
-                    disabled={props.busy}
+                    disabled={props.busy || !props.item.title.trim()}
                 >
                     删除全部同名
                 </Button>
@@ -134,6 +134,7 @@ export default function CacheManager() {
         try {
             setTtlHours(hoursFromMs(await setCacheTtl(hours)));
             setNotice("过期时间已更新");
+            await load();
         } catch (err) {
             setError(err instanceof ApiError ? err.message : String(err));
         } finally {
@@ -164,7 +165,7 @@ export default function CacheManager() {
             <div class="header space-x-4">
                 <h2 class="text-xl font-medium inline">歌词缓存</h2>
                 <p class="text-sm inline text-gray-500">
-                    删除缓存不会影响歌词绑定, 偏移, 倍速和黑名单
+                    删除缓存不会影响上传的歌词, 来源绑定, 偏移, 倍速和黑名单
                 </p>
             </div>
             <hr class="w-30 border-gray-400 dark:border-gray-600" />
@@ -219,7 +220,15 @@ export default function CacheManager() {
                 </Button>
                 <Button
                     class="w-fit"
-                    onClick={() => mutate(clearCache, "清空缓存")}
+                    onClick={() => {
+                        if (
+                            window.confirm(
+                                "确定清空所有歌曲的缓存? 此操作不限于当前筛选结果, 不会删除上传的歌词和来源绑定."
+                            )
+                        ) {
+                            void mutate(clearCache, "清空缓存");
+                        }
+                    }}
                     disabled={busy()}
                 >
                     清空全部

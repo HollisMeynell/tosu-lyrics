@@ -1,9 +1,7 @@
-use super::{CLIENT, LyricResult, LyricSource, SongInfo};
-use crate::error::Result;
+use super::{CLIENT, LyricResult, LyricSource, SongInfo, fetch::request_json};
+use crate::error::{Error, Result};
 use async_trait::async_trait;
-use reqwest::StatusCode;
 use serde::Deserialize;
-use tracing::warn;
 
 pub struct QQLyricSource;
 
@@ -41,7 +39,7 @@ struct Singer {
 struct QQLyricResponse {
     code: i32,
     lyric: String,
-    trans: String,
+    trans: Option<String>,
 }
 
 impl Default for QQLyricSource {
@@ -58,7 +56,7 @@ impl QQLyricSource {
     fn lyric_url(song_id: &str) -> String {
         format!(
             "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={}&format=json&nobase64=1",
-            song_id
+            percent_encoding::utf8_percent_encode(song_id, percent_encoding::NON_ALPHANUMERIC)
         )
     }
 }
@@ -71,16 +69,16 @@ impl LyricSource for QQLyricSource {
 
     async fn search_music(&self, title: &str) -> Result<Vec<SongInfo>> {
         let url = Self::search_url(title);
-        let result = CLIENT
+        let request = CLIENT
             .get(&url)
-            .header("Referer", "https://y.qq.com/portal/player.html")
-            .send()
-            .await?
-            .json::<QQResponse>()
-            .await?;
+            .header("Referer", "https://y.qq.com/portal/player.html");
+        let result: QQResponse = request_json(self.name(), request).await?;
 
         if result.code != 0 {
-            return Ok(vec![]);
+            return Err(Error::SourceUnavailable(format!(
+                "QQ 搜索失败: {}",
+                result.code
+            )));
         }
 
         let song_list = result
@@ -97,8 +95,7 @@ impl LyricSource for QQLyricSource {
                     .collect::<Vec<_>>()
                     .join(", "),
                 album: song.albumname.unwrap_or_default(),
-                // 这里腾讯给的是秒数, 转换一下
-                length: song.interval * 1000,
+                length: song.interval.saturating_mul(1000),
                 key: song.songmid,
             })
             .collect();
@@ -107,57 +104,19 @@ impl LyricSource for QQLyricSource {
 
     async fn fetch_lyrics(&self, song_id: &str) -> Result<LyricResult> {
         let url = Self::lyric_url(song_id);
-        let response = match CLIENT
+        let request = CLIENT
             .get(&url)
-            .header("Referer", "https://y.qq.com/portal/player.html")
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                warn!("qq 歌词获取失败: {}", err);
-                return Ok(LyricResult::new());
-            }
-        };
-        let status = response.status();
-        if !status.is_success() {
-            let e = response.text().await.unwrap_or_else(|e| format!("{e:?}"));
-            warn!("qq 歌词请求失败: {status}, {e}");
-            return Ok(LyricResult::new());
+            .header("Referer", "https://y.qq.com/portal/player.html");
+        let result: QQLyricResponse = request_json(self.name(), request).await?;
+        if result.code != 0 {
+            return Err(Error::SourceUnavailable(format!(
+                "QQ 取词失败: {}",
+                result.code
+            )));
         }
-        let result: serde_json::Value = match response.json().await {
-            Ok(result) => result,
-            Err(err) => {
-                warn!("qq 歌词响应解析失败, 非 json 响应: {}", err);
-                return Ok(LyricResult::new());
-            }
-        };
-        if let Some(code) = result.get("code").and_then(serde_json::Value::as_i64)
-            && code != 0
-        {
-            warn!("qq 歌词请求失败: code={code}");
-            return Ok(LyricResult::new());
+        if result.lyric.contains("此歌曲为没有填词的纯音乐") {
+            return Err(Error::NoLyrics);
         }
-        let result: QQLyricResponse = match serde_json::from_value(result) {
-            Ok(result) => result,
-            Err(err) => {
-                warn!("qq 歌词响应解析失败: {}", err);
-                return Ok(LyricResult::new());
-            }
-        };
-        // 腾讯你是不是有点大病
-        let lyric = if result.lyric.is_empty() || result.lyric.contains("此歌曲为没有填词的纯音乐")
-        {
-            None
-        } else {
-            Some(result.lyric)
-        };
-        let trans = if result.trans.is_empty() {
-            None
-        } else {
-            Some(result.trans)
-        };
-
-        Ok(LyricResult { lyric, trans })
+        LyricResult::new(Some(result.lyric), result.trans)
     }
 }

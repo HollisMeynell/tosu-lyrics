@@ -1,6 +1,10 @@
 import { BACKEND_API_BASE } from "@/config/constants";
 import { ApiError } from "@/services/settingsService";
-import type { LyricTiming } from "@/types/lyricTypes";
+import type {
+    LyricStateEvent,
+    LyricTiming,
+    SongTicket,
+} from "@/types/lyricTypes";
 
 export interface CurrentSong {
     bid: number;
@@ -23,7 +27,10 @@ export interface LyricState {
 
 export interface StatusDto extends LyricTiming {
     song: CurrentSong | null;
+    generation: number;
+    lyricState: LyricStateEvent["state"];
     lyric: LyricState;
+    blocked: boolean;
 }
 
 const STATUS_URL = `${BACKEND_API_BASE}/status`;
@@ -44,11 +51,15 @@ async function toApiError(res: Response): Promise<ApiError> {
 }
 
 /** 持续清屏，直到换歌 / 换源 / 上传歌词才恢复。独立于样式设置。 */
-export async function clearDisplay(): Promise<void> {
+export async function clearDisplay(ticket: SongTicket): Promise<number> {
     const res = await fetch(`${BACKEND_API_BASE}/display/clear`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...ticket, clearCache: true }),
     });
     if (!res.ok) throw await toApiError(res);
+    const body = (await res.json()) as { ok: true; removed: number };
+    return body.removed;
 }
 
 export async function fetchStatus(): Promise<StatusDto> {

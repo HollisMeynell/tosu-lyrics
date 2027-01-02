@@ -21,6 +21,7 @@ pub struct OsuSongInfo {
 pub enum OsuState {
     Time(i32),
     Song(OsuSongInfo),
+    AudioLength { bid: i64, sid: i64, length: i32 },
     Clean,
 }
 

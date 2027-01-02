@@ -1,12 +1,13 @@
 pub mod lyric;
 pub mod setting;
 
+#[cfg(test)]
 use crate::error::Result;
 
 use crate::model::JsonStruct;
 use lyric::*;
 use salvo::websocket::Message;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use setting::*;
 use std::fmt::{Display, Formatter};
 use tracing::error;
@@ -64,6 +65,7 @@ impl WebSocketMessage {
         WebSocketMessage::Setting(message)
     }
 
+    #[cfg(test)]
     fn get_mut_setting(&mut self) -> Result<&mut SettingPayload> {
         match self {
             WebSocketMessage::Lyric(_) => Err("type `lyric` can not get setting".into()),

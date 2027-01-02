@@ -13,9 +13,6 @@ codegen-units = 1
 name = "tosu-lyrics"
 path = "src/main.rs"
 
-[lints.rust]
-unused = "allow"
-
 [dependencies]
 lyric-macro = { version = "0.0.1", path = "lyric-macro" }
 reqwest = { version = "0.13.5", features = ["charset", "json"] }

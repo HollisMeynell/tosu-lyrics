@@ -40,7 +40,8 @@ const RoutesRoot: Component<RouteSectionProps<unknown>> = (props) => {
         if (isController) {
             navigate("/lyrics");
         } else {
-            navigate("/lyrics/controller");
+            // 通过后端页面路由触发局域网登录, 而不是等管理请求失败.
+            window.location.assign("/lyrics/controller");
         }
     }
 

@@ -1,11 +1,10 @@
-use crate::database::LyricBindingEntity;
+use crate::database::LyricUploadEntity;
 use crate::error::{Error, Result};
-use crate::lyric::{Lyric, LyricLine, LyricSource, LyricSourceEnum, SongInfo};
+use crate::lyric::{Lyric, LyricLine, LyricSourceEnum, SongInfo};
 use crate::model::shared::LyricTiming;
-use crate::service::lyric_service::{
-    CandidateList, LyricService, STALE_REQUEST, SongIdent, lyric_service,
+use crate::service::{
+    CandidateList, LYRIC_SERVICE, LyricService, SongTicket, SourceRequest, TimingChange,
 };
-use crate::service::{LYRIC_SERVICE, TimingChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -44,58 +43,47 @@ fn to_candidate(
     }
 }
 
-async fn ranked_candidates(list: CandidateList) -> Vec<Candidate> {
-    let (_, binding) = current_context().await;
-    let songs = list.songs.iter().map(|(source, song)| (*source, song));
-    list.query
+fn ranked_candidates(list: CandidateList) -> (u64, Vec<Candidate>) {
+    let songs = list
+        .entries
+        .songs
+        .iter()
+        .map(|(source, song)| (*source, song));
+    let items = list
+        .entries
+        .query
         .rank(songs)
         .into_iter()
         .map(|item| {
-            let delta = match list.query.length {
+            let delta = match list.entries.query.length {
                 0 => 0,
-                length => item.song.length as i64 - length as i64,
+                length => i64::from(item.song.length) - i64::from(length),
             };
             to_candidate(
                 item.source,
                 item.song,
-                binding.as_ref(),
+                list.binding.as_ref(),
                 Some((item.title_score, delta)),
             )
         })
-        .collect()
+        .collect();
+    (list.generation, items)
 }
 
-async fn current_binding(sid: i32) -> Option<(String, String)> {
-    LyricBindingEntity::get(sid)
-        .await
-        .ok()
-        .flatten()
-        .map(|m| (m.source_type, m.source_key))
+pub async fn candidates(auto: bool) -> Result<(u64, Vec<Candidate>)> {
+    let list = LYRIC_SERVICE
+        .call(move |svc| Box::pin(async move { Ok(svc.candidate_list(auto)) }))
+        .await?;
+    Ok(ranked_candidates(list))
 }
 
-async fn current_context() -> (Option<SongIdent>, Option<(String, String)>) {
-    let ident = LyricService::now_ident().await;
-    let binding = match &ident {
-        Some(ident) => current_binding(ident.sid).await,
-        None => None,
-    };
-    (ident, binding)
-}
-
-pub async fn candidates() -> Vec<Candidate> {
-    ranked_candidates(crate::service::lyric_candidates().await).await
-}
-
-async fn current_length() -> i64 {
-    lyric_service()
-        .await
-        .get_now_song()
-        .map_or(0, |song| song.length as i64)
-}
-
-pub async fn search(title: Option<String>, artist: Option<String>) -> Result<Vec<Candidate>> {
-    let found = LyricService::search_now(title, artist).await?;
-    Ok(ranked_candidates(found).await)
+pub async fn search(
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<(u64, Vec<Candidate>)> {
+    Ok(ranked_candidates(
+        LyricService::search_now(title, artist).await?,
+    ))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,83 +123,69 @@ pub async fn preview(source: &str, key: &str) -> Result<PreviewDto> {
     })
 }
 
-async fn fetch(source: &str, key: &str) -> Result<Lyric> {
-    let Some(source_impl) = LyricSourceEnum::get_by_name(source) else {
-        return Err(Error::Runtime(format!(
-            "source_failed:未知的歌词来源 {source}"
-        )));
-    };
-    let raw = source_impl
-        .fetch_lyrics(key)
+pub(super) async fn fetch(source: &str, key: &str) -> Result<Lyric> {
+    LyricSourceEnum::get_by_name(source)
+        .ok_or_else(|| Error::InvalidParam(format!("未知的歌词来源 {source}")))?
+        .lyric(key)
         .await
-        .map_err(|err| Error::Runtime(format!("source_failed:{err}")))?;
-    let lyric = TryInto::<Lyric>::try_into(raw)
-        .map_err(|err| Error::Runtime(format!("lyric_parse:{err}")))?;
-    if lyric.get_lyrics().is_empty() {
-        return Err(Error::Runtime("lyric_parse:该候选没有可用歌词".into()));
-    }
-    Ok(lyric)
 }
 
-pub async fn apply_source(source: &str, key: &str) -> Result<Candidate> {
-    let (generation, ident) = LyricService::ticket().await;
-    let Some(ident) = ident else {
-        return Err(Error::Runtime("no_song:当前没有播放中的歌曲".into()));
-    };
-
-    let lyric = fetch(source, key).await?;
-
-    let (title, artist, length) = find_candidate_meta(source, key)
-        .await
-        .unwrap_or_else(|| (ident.title.clone(), String::new(), 0));
-
-    LyricBindingEntity::upsert(ident.sid, source, key, &title, &artist, ident.bid).await?;
-
-    let sid = ident.sid;
-    let stale = LYRIC_SERVICE
-        .call(move |svc| {
-            Box::pin(async move { svc.apply_source_lyric(generation, sid, lyric).await })
-        })
-        .await;
-    if let Err(err) = stale {
-        if err.to_string() == STALE_REQUEST {
-            return Err(Error::Runtime(STALE_REQUEST.into()));
-        }
-        return Err(err);
-    }
-
-    Ok(Candidate {
-        source: source.to_string(),
-        key: key.to_string(),
-        title,
-        artist,
-        length,
-        active: true,
-        title_score: 100,
-        duration_delta: length as i64 - current_length().await,
-    })
-}
-
-async fn find_candidate_meta(source: &str, key: &str) -> Option<(String, String, u32)> {
-    crate::service::lyric_candidates()
-        .await
-        .songs
-        .into_iter()
-        .find(|(name, song)| *name == source && song.key == key)
-        .map(|(_, song)| (song.title, song.artist, song.length))
-}
-
-pub async fn clear_source() -> Result<bool> {
-    let Some(ident) = LyricService::now_ident().await else {
-        return Ok(false);
-    };
-    let removed = LyricBindingEntity::remove(ident.sid).await?;
-
+pub(crate) async fn begin_source(target: SongTicket) -> Result<SourceRequest> {
     LYRIC_SERVICE
-        .call(|svc| Box::pin(async move { svc.clear_display_bump().await }))
-        .await;
-    LyricService::reload_current().await;
-    Ok(removed)
+        .call(move |svc| Box::pin(async move { svc.begin_source(target) }))
+        .await
+}
+
+pub async fn apply_source(target: SongTicket, source: String, key: String) -> Result<Candidate> {
+    let request = begin_source(target).await?;
+    let lyric = fetch(&source, &key).await?;
+    LYRIC_SERVICE
+        .call(move |svc| {
+            Box::pin(async move {
+                let meta = svc
+                    .apply_source(request, source.clone(), key, lyric)
+                    .await?;
+                let delta = match svc.current_length() {
+                    0 => 0,
+                    length => i64::from(meta.length) - i64::from(length),
+                };
+                Ok(Candidate {
+                    active: true,
+                    ..to_candidate(&source, &meta, None, Some((100, delta)))
+                })
+            })
+        })
+        .await
+}
+
+pub async fn clear_source(target: SongTicket) -> Result<bool> {
+    LYRIC_SERVICE
+        .call(move |svc| Box::pin(svc.clear_source(target)))
+        .await
+}
+
+pub(crate) async fn upload(
+    request: SourceRequest,
+    text: Option<String>,
+    lyric: Lyric,
+) -> Result<String> {
+    LYRIC_SERVICE
+        .call(move |svc| Box::pin(svc.apply_upload(request, text, lyric)))
+        .await
+}
+
+pub async fn enable_upload(target: SongTicket) -> Result<()> {
+    let request = begin_source(target).await?;
+    let text = LyricUploadEntity::text(target.sid).await?;
+    let (_, lyric) = Lyric::parse_upload(text).await?;
+    upload(request, None, lyric).await?;
+    Ok(())
+}
+
+pub async fn delete_upload(target: SongTicket) -> Result<bool> {
+    LYRIC_SERVICE
+        .call(move |svc| Box::pin(svc.delete_upload(target)))
+        .await
 }
 
 pub async fn set_timing(bid: Option<i32>, change: TimingChange) -> Result<LyricTiming> {
@@ -220,49 +194,32 @@ pub async fn set_timing(bid: Option<i32>, change: TimingChange) -> Result<LyricT
         .await
 }
 
-pub struct ContextSummary {
-    pub state: &'static str,
-    pub blocked: bool,
-}
-
-pub async fn current_context_summary() -> ContextSummary {
-    let Some(ident) = LyricService::now_ident().await else {
-        return ContextSummary {
-            state: "none",
-            blocked: false,
-        };
-    };
-    let blocked = crate::service::block_service::blocked_rule(ident.bid, ident.sid, &ident.title)
+pub async fn check_translations(
+    items: Vec<(String, String)>,
+) -> Vec<crate::model::http::lyrics::TranslationCheckItem> {
+    use crate::model::http::lyrics::TranslationCheckItem;
+    use futures_util::stream::{self, StreamExt};
+    stream::iter(items)
+        .map(|(source, key)| async move {
+            let result = fetch(&source, &key).await;
+            let has_translation = result.as_ref().is_ok_and(|lyric| {
+                lyric.get_lyrics().iter().any(|line| {
+                    line.translation
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                })
+            });
+            TranslationCheckItem {
+                source,
+                key,
+                has_lyric: result.is_ok(),
+                has_translation,
+                unavailable: !matches!(result, Ok(_) | Err(Error::NoLyrics)),
+            }
+        })
+        .buffer_unordered(8)
+        .collect()
         .await
-        .ok()
-        .flatten()
-        .is_some();
-    let has_lyric = {
-        let svc = lyric_service().await;
-        svc.get_now_all_lyrics().is_some()
-    };
-    ContextSummary {
-        state: if blocked {
-            "blocked"
-        } else if has_lyric {
-            "ok"
-        } else {
-            "none"
-        },
-        blocked,
-    }
-}
-
-pub async fn binding() -> Option<crate::model::http::lyrics::SourceBinding> {
-    let (ident, binding) = current_context().await;
-    let ident = ident?;
-    binding.map(
-        |(source_type, source_key)| crate::model::http::lyrics::SourceBinding {
-            sid: ident.sid,
-            source: source_type,
-            key: source_key,
-        },
-    )
 }
 
 #[cfg(test)]
@@ -316,32 +273,4 @@ mod test {
         assert_eq!(json[1]["time"], 3000);
         assert_eq!(json[0]["origin"], "a");
     }
-}
-
-pub async fn check_translations(items: Vec<(String, String)>) -> Vec<(String, String, bool, bool)> {
-    use futures_util::stream::{self, StreamExt};
-
-    const CONCURRENCY: usize = 8;
-
-    let results: Vec<_> = stream::iter(items)
-        .map(|(source, key)| async move {
-            // fetch 成功保证有可用歌词；失败 = 加载完成仍无歌词（来源侧把请求失败也归为空结果）
-            let (has_lyric, has_translation) = match fetch(&source, &key).await {
-                Ok(lyric) => (
-                    true,
-                    lyric.get_lyrics().iter().any(|line| {
-                        line.translation
-                            .as_deref()
-                            .is_some_and(|t| !t.trim().is_empty())
-                    }),
-                ),
-                Err(_) => (false, false),
-            };
-            (source, key, has_lyric, has_translation)
-        })
-        .buffer_unordered(CONCURRENCY)
-        .collect()
-        .await;
-
-    results
 }

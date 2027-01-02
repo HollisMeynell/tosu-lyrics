@@ -1,6 +1,6 @@
 use crate::database::LyricCacheEntity;
 use crate::database::SettingEntity;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -26,14 +26,13 @@ pub fn ttl_ms() -> i64 {
 }
 
 /// 启动时恢复过期时间：优先用数据库里设置过的值，否则用 config.json5 的初值
-pub async fn init() {
+pub async fn init() -> Result<()> {
     let stored = SettingEntity::get_config(CACHE_TTL_DB_KEY)
-        .await
-        .ok()
-        .flatten()
+        .await?
         .and_then(|raw| raw.trim().parse::<i64>().ok());
     let hours = stored.or(crate::config::GLOBAL_CONFIG.lyric_cache_ttl_hours);
     TTL_MS.store(ttl_ms_from_hours(hours), Ordering::Relaxed);
+    Ok(())
 }
 
 /// 设置过期时间（小时），0 = 永不过期；写库后立即生效。
@@ -41,6 +40,8 @@ pub async fn init() {
 /// TTL 在每次读取时判定（见 `is_fresh`）：调小后旧缓存立即视为过期，
 /// 调大后尚未被「清理过期」删除的条目会重新生效。
 pub async fn set_ttl_hours(hours: i64) -> Result<i64> {
+    static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SAVE.lock().await;
     SettingEntity::save_config(CACHE_TTL_DB_KEY.to_string(), hours.to_string()).await?;
     let ms = ttl_ms_from_hours(Some(hours));
     TTL_MS.store(ms, Ordering::Relaxed);
@@ -59,17 +60,16 @@ pub struct CacheEntry {
     pub expired: bool,
 }
 
-impl From<crate::database::lyric_cache::Model> for CacheEntry {
-    fn from(m: crate::database::lyric_cache::Model) -> Self {
-        let ttl = ttl_ms();
-        let expired = !crate::database::lyric_cache::is_fresh(&m, ttl);
+impl CacheEntry {
+    fn from_summary(m: crate::database::lyric_cache::Summary, ttl: i64) -> Self {
+        let expired = !crate::database::lyric_cache::is_fresh(m.updated_at, ttl);
         Self {
             bid: m.bid,
             sid: m.sid,
             title: m.title,
             audio_length: m.audio_length,
             updated_at: m.updated_at,
-            size: m.cache.len() as u64,
+            size: m.size as u64,
             expired,
         }
     }
@@ -90,12 +90,16 @@ pub async fn page(query: Option<&str>, page: u64, size: u64) -> Result<CachePage
     let page = page.max(1);
     let size = size.clamp(1, 200);
     let total = LyricCacheEntity::count_filtered(query).await?;
-    let offset = (page - 1) * size;
+    let offset = (page - 1)
+        .checked_mul(size)
+        .filter(|&v| v <= i64::MAX as u64)
+        .ok_or_else(|| Error::InvalidParam("页码超出范围".into()))?;
+    let ttl = ttl_ms();
 
     let items = LyricCacheEntity::page(query, offset, size)
         .await?
         .into_iter()
-        .map(CacheEntry::from)
+        .map(|m| CacheEntry::from_summary(m, ttl))
         .collect();
 
     Ok(CachePage {
@@ -104,7 +108,7 @@ pub async fn page(query: Option<&str>, page: u64, size: u64) -> Result<CachePage
         size,
         pages: total.div_ceil(size),
         items,
-        ttl_ms: ttl_ms(),
+        ttl_ms: ttl,
     })
 }
 
@@ -123,7 +127,10 @@ pub async fn delete_for_song(bid: i32, sid: i32) -> Result<u64> {
 }
 
 pub async fn delete_by_title(title: &str) -> Result<u64> {
-    LyricCacheEntity::delete_by_title_like(title).await
+    if title.trim().is_empty() {
+        return Err(Error::InvalidParam("删除缓存必须提供非空标题".into()));
+    }
+    LyricCacheEntity::delete_by_title(title).await
 }
 
 pub async fn clear() -> Result<u64> {

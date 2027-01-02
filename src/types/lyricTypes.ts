@@ -14,6 +14,27 @@ export type LyricTiming = {
     speed: number;
 };
 
+export type SongTicket = {
+    bid: number;
+    sid: number;
+    generation: number;
+};
+
+export type LyricState =
+    | "ok"
+    | "none"
+    | "blocked"
+    | "loading"
+    | "cleared"
+    | "failed";
+
+export type LyricStateEvent = {
+    bid: number | null;
+    sid: number | null;
+    generation: number;
+    state: LyricState | "idle";
+};
+
 export type LineTiming = {
     duration: number;
     elapsed: number;

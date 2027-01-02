@@ -6,18 +6,18 @@
 
 | 类别        | 技术/声明版本                                                                        | 用途                                    |
 | ----------- | ------------------------------------------------------------------------------------ | --------------------------------------- |
-| 异步运行时  | Tokio 1.50.0                                                                         | 任务、文件、进程、同步                  |
-| HTTP 服务   | Salvo 0.89.3                                                                         | HTTP、WebSocket、静态资源               |
-| HTTP 客户端 | reqwest 0.13.2                                                                       | 在线歌词平台请求                        |
-| WS 客户端   | tokio-tungstenite / tungstenite 0.29.0                                               | 接入 tosu 播放状态                      |
-| 数据访问    | SeaORM / sea-orm-migration 1.1.19、sea-schema 0.16.2                                 | 实体、连接池、迁移与 schema             |
+| 异步运行时  | Tokio 1.53.2 | 任务, 文件, 进程, 同步 |
+| HTTP 服务   | Salvo 1.0.1 | HTTP, WebSocket, 静态资源 |
+| HTTP 客户端 | reqwest 0.13.5 | 在线歌词平台请求 |
+| WS 客户端   | tokio-tungstenite / tungstenite 0.30.0 | 接入 tosu 播放状态 |
+| 数据访问    | SeaORM / sea-orm-migration 2.0.4, sea-schema 0.18.1 | 实体, 连接池, 迁移与 schema |
 | 默认数据库  | SQLite                                                                               | 本地持久化；当前迁移配置面向 SQLite     |
-| 序列化      | serde 1.0.228、serde_json 1.0.149、bincode 2.0.1、serde_path_to_error 0.1.20         | 数据模型、JSON/二进制处理、反序列化诊断 |
-| 配置        | config 0.15.22                                                                       | JSON5 配置加载                          |
-| 日志与错误  | tracing / tracing-subscriber 0.3（tracing 为 0.1）、thiserror 2.0.18                 | 结构化日志、错误定义                    |
-| 内嵌资源    | rust-embed 8.6.0                                                                     | 编译时嵌入仓库根目录的 `embed/`         |
-| 异步辅助    | futures / futures-util 0.3.32、async-trait 0.1.89                                    | 异步组合与 trait                        |
-| 工具        | regex 1.12.3、rand 0.10.0、paste 1.0.15                                              | 文本匹配、随机值、宏拼接                |
+| 序列化      | serde 1.0.229, serde_json 1.0.154, serde_path_to_error 0.1.20 | 数据模型, JSON 处理, 反序列化诊断 |
+| 配置        | config 0.15.27 | JSON5 配置加载 |
+| 日志与错误  | tracing 0.1, tracing-subscriber 0.3.23, thiserror 2.0.21 | 结构化日志, 错误定义 |
+| 内嵌资源    | rust-embed 8.13.0 | 编译时嵌入仓库根目录的 `embed/` |
+| 异步辅助    | futures-util 0.3.34, async-trait 0.1.92 | 异步组合与 trait |
+| 工具        | regex 1.13.1, rand 0.10.3, symphonia 0.6.1, ttf-parser 0.25.1 | 文本匹配, 随机值, 音频时长和字体名解析 |
 | 本地过程宏  | lyric-macro 0.0.1；syn 2.0.101、quote 1.0.40、proc-macro2 1.0.95、convert_case 0.8.0 | 语法解析、代码生成与命名转换            |
 
 SeaORM 虽启用了 MySQL/PostgreSQL 驱动，当前迁移依赖只启用了 SQLite；不能据此视为其他数据库已具备完整兼容性。
@@ -33,6 +33,7 @@ SeaORM 虽启用了 MySQL/PostgreSQL 驱动，当前迁移依赖只启用了 SQL
 | `src/config.rs`            | 配置、默认值、日志、路由常量                   |
 | `src/server/`              | 路由、请求解析、响应、静态资源与 WS 会话       |
 | `src/service/`             | 歌词、来源、设置、缓存、黑名单、字体等业务流程 |
+| `src/service/lyric_service/` | `matching` 处理异步匹配, `persistence` 管理来源写入与恢复, `playback` 负责播放时钟和校准 |
 | `src/model/http/`          | HTTP 数据模型                                  |
 | `src/model/websocket/`     | 展示事件模型                                   |
 | `src/model/shared/`        | 共享设置模型                                   |
@@ -80,6 +81,7 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 - 自动选词保留时长硬条件: 已知音频时长时, 差值不超过 8000 ms 加 20 分, 超过 8000 ms 且不超过 15000 ms 加 10 分, 超过 15000 ms 不采用. 时长未知时不按时长过滤或加分. 其他分数不能抵消时长限制.
 - 短标题不凭子串或冲突的歌手名自动命中. TV Size, TV Ver. 等别名归为同一版本, 显式指定版本时排除不匹配的候选. 手动搜索保留所有候选以便预览和绑定.
 - 自动取词每个平台最多尝试 3 个候选, 每批最多 2 个. 忽略署名和无歌词提示后, 检查正文行数, 重复程度, 时间跨度和越界情况. 这些检查不改变手动选择, 上传和缓存中的歌词内容.
+- 搜索和取词共用 8 个 HTTP 并发许可, 单次请求超时 5 秒. 自动取词, 预览, 翻译检查和应用来源按平台与歌曲 ID 共享在途请求和解析结果. 最多保留 128 项, 成功后有效 60 秒, 失败可重试, 不把平台故障当成无歌词.
 
 ## 服务与配置边界
 
@@ -94,7 +96,11 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 - 启动顺序必须先确定运行目录，再加载全局配置、初始化数据库、设置和服务。不要让配置/迁移落到启动 shell 的旧目录。
 - 修改 `config.rs` 的字段、默认值或配置读取逻辑时，同步示例、README 和兼容处理。`GLOBAL_CONFIG` 是延迟初始化的全局配置，现有模式下配置修改后需重启。
 
-当前源码默认监听 `0.0.0.0:41280`，与根 README 的 `127.0.0.1` 示例不同。缓存 TTL 字段在 `Config` 中为 `lyric_cache_ttl_hours`，没有 camelCase rename/alias；当前应使用该字段，不能直接沿用旧 README 的 `lyricCacheTtlHours`。缺省 TTL 为 30 天，`0` 为不过期。该字段只作为启动初值：`PATCH /api/cache/ttl` 会把设置持久化到 `config` 表的 `cache_ttl_hours` 键并在运行时立即生效，之后以数据库值优先。TTL 在读取时判定，调大后未被「清理过期」删除的条目会重新生效。调整字段兼容性时应同时补测试和文档。
+默认监听 `0.0.0.0:41280`. `server/auth.rs` 校验 TCP 对端, Host 和浏览器 Origin, 不信任转发头. 非本机管理使用 HTTP Basic, 首次启动在运行目录创建 `admin-password.txt`, 读取或校验失败拒绝监听. 不记录密码, 不将其打包或放进静态目录. 访问范围见[HTTP API](api.md#http-api).
+
+`open_console` 和 `lyric_cache_ttl_hours` 兼容 `openConsole` 和 `lyricCacheTtlHours`. TTL 初值默认 30 天, `0` 为不过期. `PATCH /api/cache/ttl` 写入 `config` 表的 `cache_ttl_hours` 后立即生效, 重启优先读取数据库. TTL 在读取时判定, 调大后未清理的过期缓存会重新生效.
+
+音频时长扫描在阻塞线程执行, 最多并行 2 个. tosu 等待至多 3 秒, 失败用 -1 表示未知. 字体索引最多沿用 2 秒, 复用修改时间和大小均未变化的条目. 上传通过同目录临时文件替换, 成功后使索引失效. 仅上传接口放宽请求体限制.
 
 ## 数据库与运行数据边界
 
@@ -102,17 +108,18 @@ cargo build --manifest-path tosu-proxy/Cargo.toml -r --bin tosu-lyrics
 
 | 表              | 数据归属       | 注意事项                                                                                    |
 | --------------- | -------------- | ------------------------------------------------------------------------------------------- |
-| `lyric_cache`   | 歌词缓存       | 主键为 `bid`，带 `sid`，读取先按 bid、再按 sid 回退；`updated_at` 为毫秒时间戳，受 TTL 约束 |
+| `lyric_cache`   | 歌词缓存       | 主键为 `bid`, 按 `sid`, TTL 和[来源标记](data.md)过滤后先查当前谱面再回退 |
+| `lyric_upload`  | 上传歌词       | 每个 `sid` 一份 UTF-8 正文和独立启用状态, 不受 TTL 影响 |
 | `lyric_binding` | 用户来源绑定   | 按 `sid` 保存，不能随缓存清理删除                                                           |
 | `lyric_config`  | 偏移和倍速     | 严格按 `bid` 匹配                                                                           |
 | `lyric_block`   | 用户黑名单     | `(scope, value)` 复合唯一索引，新增/迁移需处理重复数据                                      |
-| `config`        | 用户展示设置   | 一行 JSON；新增字段需兼容已有设置与默认值                                                   |
+| `config`        | 用户展示设置, TTL | `settings` 保存 JSON, `cache_ttl_hours` 保存小时数 |
 
 - schema 修改通过新增 migration 完成，同步实体、DTO 和访问逻辑；不要直接改生产库或重写已执行迁移。迁移顺序由 `Migrator::migrations()` 决定。
 - 启动先执行 `Migrator::up`，再执行旧 `lyric_config` 到黑名单的纯数据迁移；重复启动必须安全，不能重复复制或丢失原用户数据。
 - 用独立测试库验证空库初始化、旧库升级、重复启动和数据保留。关键索引、字段回填、缓存格式变化需覆盖旧数据兼容路径。
 - 修改真实库前先停止相关写入并完成备份；SQLite 的 WAL 状态需一并考虑，可使用一致性备份或关闭连接后复制。勿用真实用户库跑清空、回滚或迁移试验。
-- 删除缓存仅操作 `lyric_cache`, 来源绑定, 偏移, 倍速, 黑名单与展示设置都是用户数据, 不得连带删除.
+- 删除缓存仅操作 `lyric_cache`, 上传歌词, 来源绑定, 偏移, 倍速, 黑名单与展示设置都是用户数据, 不得连带删除.
 - 资源组装和启动资源补齐不得覆盖 `config.json5`、数据库或用户字体；变更 `ensure_runtime_dir()` 时核对运行路径和旧字体目录迁移。
 - `rust-embed` 从后端 crate 的 `../embed`（仓库根目录的 `embed/`）读取资源；前端资源有改动时先在根目录执行 `just assemble-embed`，再构建后端，或使用 `just package ./release`。
 

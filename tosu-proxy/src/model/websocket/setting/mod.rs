@@ -5,7 +5,7 @@ pub mod song_info;
 use crate::error::Result;
 use crate::model::JsonStruct;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

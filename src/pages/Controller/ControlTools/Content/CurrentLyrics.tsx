@@ -13,13 +13,15 @@ import { createLyricsContentController } from "@/hooks/useLyricsContent";
 import { cursor, lineTiming } from "@/stores/lyricStore";
 import { elapsedMs } from "@/utils/lyricScroll";
 import { LyricLineDto } from "@/services/lyricsContentService";
-import type { LyricTiming } from "@/types/lyricTypes";
+import type { LyricState, LyricTiming } from "@/types/lyricTypes";
 
-const stateHint = (state: string | undefined, blocked: boolean) => {
-    if (blocked || state === "blocked") return "这首歌已被拉黑，不会显示歌词";
-    if (state === "none")
-        return "暂时没有歌词（可能正在搜索，或该来源没有这首歌）";
-    return "暂无歌词";
+const stateHints: Record<LyricState, string> = {
+    ok: "暂无歌词",
+    none: "没有找到可用歌词",
+    blocked: "这首歌已被拉黑, 不会显示歌词",
+    loading: "正在加载歌词...",
+    cleared: "已清屏, 换歌, 换源或上传后恢复显示",
+    failed: "歌词加载失败, 请稍后重试或手动选择来源",
 };
 
 /** 最后一行返回 null，由调用方显示占位符 */
@@ -60,33 +62,16 @@ const CurrentLyrics: Component<{
     const [draggingMs, setDraggingMs] = createSignal<number | null>(null);
     let listRef: HTMLDivElement | undefined;
 
-    // 预览优先：搜索结果的"预览"只改本页预览区，不写 lyricStore / 缓存 / 播放状态
-    const previewLines = createMemo<LyricLineDto[] | null>(() => {
-        const id = c.previewTarget();
-        if (!id) return null;
-        return c.previews()[id]?.lines ?? null;
-    });
-    /** 当前正在使用的歌词（来自 /api/lyrics/current） */
-    const currentLines = createMemo<LyricLineDto[]>(
-        () => c.current()?.lyric ?? []
-    );
-    /** 预览区实际渲染的行：预览中显示候选歌词，否则显示当前歌词 */
-    const lines = createMemo<LyricLineDto[]>(
-        () => previewLines() ?? currentLines()
-    );
-    const isPreviewing = () => previewLines() !== null;
-    const noSong = () => c.noSong();
+    const lines = createMemo<LyricLineDto[]>(() => c.current()?.lyric ?? []);
 
     const offsetShown = () => draggingMs() ?? c.current()?.offset ?? 0;
     const playbackTime = (line: LyricLineDto, offset = offsetShown()) =>
-        isPreviewing()
-            ? line.time
-            : Math.round(line.time / (c.current()?.speed ?? 1)) - offset;
+        Math.round(line.time / (c.current()?.speed ?? 1)) - offset;
     const [remaining, setRemaining] = createSignal(0);
 
     createEffect(() => {
         const timing = lineTiming();
-        if (!timing || !currentLines()[cursor() + 1]) return;
+        if (!timing || !lines()[cursor() + 1]) return;
         const refresh = () =>
             setRemaining(
                 Math.max(0, Math.round(timing.duration - elapsedMs(timing)))
@@ -142,7 +127,7 @@ const CurrentLyrics: Component<{
     });
 
     const onDragStart = (e: PointerEvent) => {
-        if (noSong() || c.saving()) return;
+        if (!c.canEdit()) return;
         if (e.button !== 0) return;
         const target = e.currentTarget as HTMLElement;
         target.setPointerCapture(e.pointerId);
@@ -221,7 +206,7 @@ const CurrentLyrics: Component<{
     };
 
     const shouldFollow = createMemo(
-        () => draggingMs() !== null || (!isPreviewing() && autoFollow())
+        () => draggingMs() !== null || autoFollow()
     );
     createEffect(() => {
         if (shouldFollow() && lines().length) scrollToIndex(activeIndex());
@@ -246,7 +231,7 @@ const CurrentLyrics: Component<{
                 <Button
                     class="max-md:flex-auto px-2 md:px-4 py-1"
                     onClick={() => c.clear()}
-                    disabled={c.saving() || noSong()}
+                    disabled={!c.canEdit()}
                 >
                     清屏
                 </Button>
@@ -257,16 +242,6 @@ const CurrentLyrics: Component<{
                 >
                     {autoFollow() ? "停止滚动" : "继续滚动"}
                 </Button>
-
-                {/* 预览搜索结果时的标识与出口：只影响本页预览区 */}
-                <Show when={isPreviewing()}>
-                    <span class="px-2 py-1 text-sm rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-                        正在预览搜索结果（不影响展示端与缓存）
-                    </span>
-                    <Button class="px-3 py-1" onClick={() => c.clearPreview()}>
-                        关闭预览
-                    </Button>
-                </Show>
 
                 <Show when={c.current()}>
                     {(cur) => (
@@ -283,12 +258,14 @@ const CurrentLyrics: Component<{
                                     onChange={(e) =>
                                         applyTiming("offset", e.currentTarget)
                                     }
-                                    disabled={c.saving()}
+                                    disabled={!c.canEdit()}
                                 />
                                 <Button
                                     class="px-3 py-1"
                                     onClick={() => c.updateTiming("offset", 0)}
-                                    disabled={c.saving() || cur().offset === 0}
+                                    disabled={
+                                        !c.canEdit() || cur().offset === 0
+                                    }
                                 >
                                     归零
                                 </Button>
@@ -310,20 +287,20 @@ const CurrentLyrics: Component<{
                                     onChange={(e) =>
                                         applyTiming("speed", e.currentTarget)
                                     }
-                                    disabled={c.saving()}
+                                    disabled={!c.canEdit()}
                                 />
                                 <Button
                                     class="px-3 py-1"
                                     onClick={() => c.updateTiming("speed", 1)}
-                                    disabled={c.saving() || cur().speed === 1}
+                                    disabled={!c.canEdit() || cur().speed === 1}
                                 >
                                     原速
                                 </Button>
                             </div>
-                            <Show when={currentLines().length && lineTiming()}>
+                            <Show when={lines().length > 0 && lineTiming()}>
                                 <span class="text-sm text-gray-500 tabular-nums max-md:basis-full">
                                     当前第 {cursor() + 1} 行
-                                    <Show when={currentLines()[cursor() + 1]}>
+                                    <Show when={lines()[cursor() + 1]}>
                                         {" · 距下一行 "}
                                         {remaining()} 毫秒
                                     </Show>
@@ -334,56 +311,52 @@ const CurrentLyrics: Component<{
                 </Show>
             </div>
 
-            <Show when={c.current()?.source}>
-                {(binding) => (
-                    <div class="flex flex-row flex-wrap items-center gap-3 text-sm">
-                        <span class="px-2 py-1 rounded bg-gray-100 dark:bg-gray-800">
-                            歌词来源：{binding().source}（已手动绑定）
-                        </span>
-                        <Button
-                            class="px-3 py-1"
-                            onClick={() => c.revertToAuto()}
-                            disabled={c.saving()}
-                        >
-                            恢复自动匹配
-                        </Button>
-                    </div>
+            <Show when={c.current()?.source || c.current()?.uploadActive}>
+                <div class="flex flex-row flex-wrap items-center gap-3 text-sm">
+                    <Show when={c.current()?.source}>
+                        {(binding) => (
+                            <span class="px-2 py-1 rounded bg-gray-100 dark:bg-gray-800">
+                                {c.current()?.uploadActive
+                                    ? "备用绑定"
+                                    : "已绑定"}
+                                : {binding().source}
+                            </span>
+                        )}
+                    </Show>
+                    <Button
+                        class="px-3 py-1"
+                        onClick={() => c.revertToAuto()}
+                        disabled={!c.canEdit()}
+                    >
+                        恢复自动匹配
+                    </Button>
+                </div>
+            </Show>
+
+            <Show when={lines().length === 0 && c.current()}>
+                {(value) => (
+                    <p class="text-sm text-gray-500">
+                        {stateHints[value().lyricState]}
+                    </p>
                 )}
-            </Show>
-
-            {/* 预览中但该候选没有歌词 */}
-            <Show when={isPreviewing() && lines().length === 0}>
-                <p class="text-sm text-gray-500">该搜索结果没有可用歌词。</p>
-            </Show>
-
-            {/* 非预览、且当前确实没有歌词时，才提示当前歌的状态 */}
-            <Show when={!isPreviewing() && lines().length === 0}>
-                <p class="text-sm text-gray-500">
-                    {stateHint(
-                        c.current()?.lyricState,
-                        c.current()?.blocked ?? false
-                    )}
-                </p>
             </Show>
 
             <Show when={lines().length > 0}>
                 <div class="flex flex-col items-start gap-2 md:flex-row md:items-center md:gap-3 text-xs text-gray-500">
-                    <Show when={!isPreviewing()}>
-                        <span
-                            class="cursor-ns-resize select-none touch-none px-4 py-2 min-h-11 md:px-6 md:py-3 text-base rounded-lg border md:border-2 border-dashed border-gray-400 hover:border-[#ec4899] hover:text-[#ec4899] transition-colors"
-                            onPointerDown={onDragStart}
-                            onPointerMove={onDragMove}
-                            onPointerUp={onDragEnd}
-                            onPointerCancel={onDragEnd}
-                            title="按住上下拖动可微调偏移"
-                        >
-                            ⇕ 拖动这里调整偏移
+                    <span
+                        class="cursor-ns-resize select-none touch-none px-4 py-2 min-h-11 md:px-6 md:py-3 text-base rounded-lg border md:border-2 border-dashed border-gray-400 hover:border-[#ec4899] hover:text-[#ec4899] transition-colors"
+                        onPointerDown={onDragStart}
+                        onPointerMove={onDragMove}
+                        onPointerUp={onDragEnd}
+                        onPointerCancel={onDragEnd}
+                        title="按住上下拖动可微调偏移"
+                    >
+                        ⇕ 拖动这里调整偏移
+                    </span>
+                    <Show when={draggingMs() !== null}>
+                        <span class="text-[#ec4899]">
+                            拖动中: {offsetShown()} 毫秒 (松手后生效)
                         </span>
-                        <Show when={draggingMs() !== null}>
-                            <span class="text-[#ec4899]">
-                                拖动中：{offsetShown()} 毫秒（松手后生效）
-                            </span>
-                        </Show>
                     </Show>
                     <span>
                         共 {lines().length} 行 · 每行左侧是开始时间（分:秒）
@@ -400,7 +373,7 @@ const CurrentLyrics: Component<{
                         <div
                             data-line={index()}
                             class={`flex flex-row items-start my-1 gap-2 md:gap-3 max-w-[820px] px-2 py-1 rounded ${
-                                !isPreviewing() && index() === activeIndex()
+                                index() === activeIndex()
                                     ? "bg-pink-50 dark:bg-pink-900/20"
                                     : ""
                             }`}
@@ -411,7 +384,6 @@ const CurrentLyrics: Component<{
                             <div class="grow min-w-0 wrap-anywhere flex flex-col">
                                 <p
                                     class={
-                                        !isPreviewing() &&
                                         index() === activeIndex()
                                             ? "text-base md:text-xl text-[#ec4899]"
                                             : "text-base md:text-xl"

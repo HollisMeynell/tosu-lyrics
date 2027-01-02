@@ -1,97 +1,64 @@
 use crate::config::{
     CONFIG_ENDPOINT_DISPLAY, CONFIG_ENDPOINT_DISPLAY_CLEAR, CONFIG_ENDPOINT_STATUS,
 };
-use crate::model::http::lyrics::LyricLineDto;
-use crate::model::http::status::{CurrentSongResponse, StatusLyric, StatusResponse, StatusSong};
-use crate::server::response::render_error;
-use crate::service::LYRIC_SERVICE;
-use salvo::http::StatusCode;
+use crate::error::{Error, Result};
+use crate::model::http::status::{StatusLyric, StatusResponse, StatusSong};
+use crate::service::{LYRIC_SERVICE, LyricState, SongTicket, lyric_service};
 use salvo::prelude::*;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 #[handler]
-async fn get_status(res: &mut Response) {
-    let service = crate::service::lyric_service().await;
-    let song = service.get_now_song();
-    let blocked = match &song {
-        Some(song) => crate::service::block_service::blocked_rule(
-            song.bid as i32,
-            song.sid as i32,
-            &song.title_unicode,
-        )
-        .await
-        .ok()
-        .flatten()
-        .is_some(),
-        None => false,
+async fn get_status() -> Result<Json<StatusResponse>> {
+    let snapshot = lyric_service().await?;
+    let lyric = match (snapshot.frame, snapshot.lyric) {
+        (Some(frame), Some(lyric)) => {
+            StatusLyric::loaded(lyric.get_lyrics().len(), frame.current, frame.next_time)
+        }
+        _ => StatusLyric::empty(snapshot.state == LyricState::Cleared),
     };
-
-    let line_count = service
-        .get_now_all_lyrics()
-        .map(|lines| lines.len())
-        .unwrap_or(0);
-    let lyric = match service.current_frame() {
-        Some(frame) => StatusLyric::loaded(line_count, frame.current, frame.next_time),
-        None => StatusLyric::empty(line_count),
-    };
-
-    res.render(Json(StatusResponse {
-        song: service.get_now_song().map(|s| StatusSong {
+    Ok(Json(StatusResponse {
+        song: snapshot.song.map(|s| StatusSong {
             bid: s.bid,
             sid: s.sid,
-            title: s.title_unicode.clone(),
-            artist: s.artist_unicode.clone(),
+            title: s.title_unicode,
+            artist: s.artist_unicode,
             length: s.length,
         }),
         lyric,
-        timing: service.timing,
-        blocked,
-    }));
+        timing: snapshot.timing,
+        blocked: snapshot.state == LyricState::Blocked,
+        generation: snapshot.generation,
+        lyric_state: snapshot.state,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearBody {
+    #[serde(flatten)]
+    target: SongTicket,
+    #[serde(default)]
+    clear_cache: bool,
 }
 
 #[handler]
-async fn get_current_lyric(res: &mut Response) {
-    let service = crate::service::lyric_service().await;
-    let Some(song) = service.get_now_song() else {
-        render_error(
-            res,
-            StatusCode::NOT_FOUND,
-            "no_song",
-            "当前没有播放中的歌曲",
-        );
-        return;
+async fn clear_display(req: &mut Request) -> Result<Json<Value>> {
+    let payload = req
+        .payload()
+        .await
+        .map_err(|_| Error::InvalidParam("无法读取清屏请求".into()))?;
+    let (target, clear_cache) = if payload.is_empty() {
+        (None, false)
+    } else {
+        let body: ClearBody = serde_json::from_slice(payload)
+            .map_err(|_| Error::InvalidParam("请提供 bid, sid 和 generation".into()))?;
+        (Some(body.target), body.clear_cache)
     };
-    let Some(lines) = service.get_now_all_lyrics() else {
-        render_error(
-            res,
-            StatusCode::NOT_FOUND,
-            "no_lyric",
-            "当前歌曲没有可用歌词(可能正在搜索或被清屏)",
-        );
-        return;
-    };
-    let frame = service.current_frame();
-    res.render(Json(CurrentSongResponse {
-        song: StatusSong {
-            bid: song.bid,
-            sid: song.sid,
-            title: song.title_unicode.clone(),
-            artist: song.artist_unicode.clone(),
-            length: song.length,
-        },
-        timing: service.timing,
-        current: frame.map(|f| f.current).unwrap_or(-1),
-        next_time: frame.map(|f| f.next_time).unwrap_or(-1),
-        lyric: lines.iter().map(LyricLineDto::from).collect(),
-    }));
-}
-
-#[handler]
-async fn clear_display(res: &mut Response) {
-    LYRIC_SERVICE
-        .call(|service| Box::pin(async move { service.clear_display().await }))
-        .await;
-    res.render(Json(json!({ "ok": true })));
+    let removed = LYRIC_SERVICE
+        .call(move |svc| Box::pin(svc.clear_display(target, clear_cache)))
+        .await?;
+    Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
 pub fn get_status_route() -> Router {
