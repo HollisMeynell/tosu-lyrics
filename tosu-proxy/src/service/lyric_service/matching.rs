@@ -3,7 +3,17 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use std::panic::AssertUnwindSafe;
 
-#[derive(Default)]
+const KEEP_SCORE: i32 = 130;
+const UPGRADE_SCORE: i32 = 140;
+const UPGRADE_MARGIN: i32 = 20;
+
+fn should_use_match(current: Option<i32>, score: i32) -> bool {
+    current.is_none_or(|previous| {
+        previous < KEEP_SCORE && score >= UPGRADE_SCORE && score - previous >= UPGRADE_MARGIN
+    })
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Candidates {
     pub query: MatchQuery,
     pub songs: Vec<(&'static str, SongInfo)>,
@@ -62,29 +72,114 @@ impl LoadPlan {
             }));
         }
 
-        let entries = Arc::new(search_raw(self.query).await?);
+        self.search_auto().await?;
+        Ok(None)
+    }
+
+    async fn search_auto(&self) -> Result<()> {
+        let mut searches = search_sources(&self.query);
+        let mut matches = FuturesUnordered::new();
+        let mut entries = Arc::new(Candidates {
+            query: self.query.clone(),
+            songs: Vec::new(),
+        });
+        let mut failure = None;
+        let mut current_score = None;
+        loop {
+            let (name, result) = tokio::select! {
+                Some(search) = searches.next() => search,
+                Some(result) = matches.next() => {
+                    match result {
+                        Ok(Some((score, loaded))) if should_use_match(current_score, score) => {
+                            self.show_match(loaded, current_score.is_some()).await?;
+                            current_score = Some(score);
+                            if score >= KEEP_SCORE {
+                                matches.clear();
+                            }
+                        }
+                        Ok(_) => (),
+                        Err(err) => failure = Some(err),
+                    }
+                    continue;
+                },
+                else => break,
+            };
+            let songs = match result {
+                Ok(songs) if songs.is_empty() => continue,
+                Ok(songs) => songs,
+                Err(err) => {
+                    failure = Some(err);
+                    continue;
+                }
+            };
+            Arc::make_mut(&mut entries)
+                .songs
+                .extend(songs.into_iter().map(|song| (name, song)));
+            entries.clone().publish(self.ticket).await?;
+            if current_score.is_none_or(|score| score < KEEP_SCORE) {
+                matches.push(entries.clone().match_source(name));
+            }
+        }
+        if current_score.is_none()
+            && let Some(err) = failure
+        {
+            return Err(err);
+        }
+        if entries.songs.is_empty() {
+            entries.publish(self.ticket).await?;
+        }
+        Ok(())
+    }
+
+    async fn show_match(&self, loaded: Loaded, replacing: bool) -> Result<()> {
         let ticket = self.ticket;
-        let candidates = entries.clone();
+        let expected = if replacing {
+            LyricState::Ok
+        } else {
+            LyricState::Loading
+        };
         LYRIC_SERVICE
             .call(move |svc| {
                 Box::pin(async move {
                     svc.validate(ticket)?;
-                    svc.publish_candidates(candidates).await;
+                    if svc.state != expected || svc.binding.is_some() || svc.upload == Some(true) {
+                        return Err(Error::SongChanged);
+                    }
+                    svc.apply_loaded(ticket, loaded).await;
                     Ok(())
                 })
             })
-            .await?;
-        let ranked = entries
-            .query
-            .rank(entries.songs.iter().map(|(source, song)| (*source, song)));
-        Ok(entries
-            .query
-            .best_lyric(&ranked)
-            .await?
-            .map(|(source, key, lyric)| Loaded {
-                lyric,
-                origin: Some((source.into(), key)),
-            }))
+            .await
+    }
+}
+
+impl Candidates {
+    async fn publish(self: Arc<Self>, ticket: SongTicket) -> Result<()> {
+        LYRIC_SERVICE
+            .call(move |svc| {
+                Box::pin(async move {
+                    svc.validate(ticket)?;
+                    svc.publish_candidates(self).await;
+                    Ok(())
+                })
+            })
+            .await
+    }
+
+    async fn match_source(self: Arc<Self>, name: &'static str) -> Result<Option<(i32, Loaded)>> {
+        let ranked = self.query.rank(
+            self.songs
+                .iter()
+                .filter_map(|(source, song)| (*source == name).then_some((name, song))),
+        );
+        let Some((score, key, lyric)) = self.query.best_lyric(&ranked).await? else {
+            return Ok(None);
+        };
+        let loaded = Loaded {
+            lyric,
+            origin: Some((name.into(), key)),
+        };
+        Ok(Some((score, loaded)))
     }
 }
 
@@ -166,30 +261,15 @@ impl LyricService {
         ticket: SongTicket,
         result: Result<Option<Loaded>>,
     ) {
-        if self.ticket() != Some(ticket) || self.state != LyricState::Loading {
+        if self.ticket() != Some(ticket) {
             return;
         }
         self.pending_song = None;
+        if self.state != LyricState::Loading {
+            return;
+        }
         match result {
-            Ok(Some(Loaded { lyric, origin })) => {
-                if let (Some(song), Some((source, key))) = (&self.song, origin)
-                    && ticket.bid > 0
-                    && ticket.sid > 0
-                    && let Err(err) = LyricCacheEntity::save(
-                        database(),
-                        song,
-                        &source,
-                        &key,
-                        self.binding.is_some(),
-                        &lyric,
-                    )
-                    .await
-                {
-                    error!(%err, "自动缓存失败, 本次仍展示歌词");
-                }
-                self.show(lyric).await;
-                return;
-            }
+            Ok(Some(loaded)) => return self.apply_loaded(ticket, loaded).await,
             Ok(None) | Err(Error::NoLyrics) => self.state = LyricState::None,
             Err(err) => {
                 error!(%err, bid = ticket.bid, "加载歌词失败");
@@ -200,6 +280,25 @@ impl LyricService {
         if self.auto_candidates.is_none() {
             self.publish_candidates(Arc::default()).await;
         }
+    }
+
+    async fn apply_loaded(&mut self, ticket: SongTicket, Loaded { lyric, origin }: Loaded) {
+        if let (Some(song), Some((source, key))) = (&self.song, origin)
+            && ticket.bid > 0
+            && ticket.sid > 0
+            && let Err(err) = LyricCacheEntity::save(
+                database(),
+                song,
+                &source,
+                &key,
+                self.binding.is_some(),
+                &lyric,
+            )
+            .await
+        {
+            error!(%err, "自动缓存失败, 本次仍展示歌词");
+        }
+        self.show(lyric).await;
     }
 
     async fn publish_candidates(&mut self, entries: Arc<Candidates>) {

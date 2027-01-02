@@ -55,6 +55,8 @@
 
 `POST /api/lyrics/search` 可只传 `{"title":"Rain"}`, 也可附带 `artist`. 不传标题或标题为空时使用当前歌曲的原文与罗马字信息, 无歌曲则返回 409 `no_song`. `GET /api/lyrics/search-results` 优先返回最近一次手动搜索, 没有时返回自动候选. 加 `?auto=true` 只读自动候选, 不发起联网搜索. 两者均返回 `{generation,total,items}`. `translation-check` 每项的 `unavailable: true` 表示请求或解析失败, 不等于确定没有歌词.
 
+自动候选按平台返回顺序更新, 同一 `generation` 可能多次收到 `setCandidatesReady`, 每次读取的是已返回平台的合并结果. 手动搜索一次返回全部候选.
+
 两个接口都按[歌词匹配](backend.md#歌词匹配)中的元数据规则排序, 不可自动采用的候选放在后面, 仍可手动预览和绑定. `titleScore` 只表示标题匹配分, 不是综合分. `durationDelta` 为候选时长减去当前音频时长, 单位 ms. 任一 `length` 为 0 表示曲长未知, 此时 `durationDelta` 为 0, 不代表时长匹配.
 
 `source` 为 `QQ`, `Netease`, `AMLL`, `LRCLIB` 或 `Soda` (汽水音乐). `key` 一律按字符串原样传回, AMLL 使用完整的 `.ttml` 文件名, 其他来源使用各自的曲目或记录 ID. `translation-check` 每批最多 60 项.

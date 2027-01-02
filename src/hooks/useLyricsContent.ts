@@ -132,6 +132,7 @@ export function createLyricsContentController(withCandidates = false) {
         ticket()?.generation ?? lyricStateEvent()?.generation;
 
     if (withCandidates) {
+        let autoGeneration: number | undefined;
         const ready = createMemo(() => {
             if (manualSearch()) return null;
             const target = ticket();
@@ -164,14 +165,29 @@ export function createLyricsContentController(withCandidates = false) {
                         expected !== generation()
                     )
                         return;
-                    setAutoItems(result.items);
+                    const previous =
+                        autoGeneration === result.generation ? autoItems() : [];
+                    const existing = new Map(
+                        previous.map((item) => [candidateId(item), item])
+                    );
+                    autoGeneration = result.generation;
+                    setAutoItems(
+                        result.items.map(
+                            (item) => existing.get(candidateId(item)) ?? item
+                        )
+                    );
                 } catch (err) {
                     if (request === autoRequest) setError(message(err));
                 }
             })
         );
         createEffect(
-            on(candidates, () => {
+            on(candidates, (items, previous) => {
+                if (
+                    previous?.length &&
+                    previous.every((item) => items.includes(item))
+                )
+                    return;
                 setPreviewTarget(null);
                 setPreviews({});
                 setLyricStatuses({});
@@ -277,9 +293,9 @@ export function createLyricsContentController(withCandidates = false) {
         const items = candidates();
         const queue = items.filter((item) => !previews()[candidateId(item)]);
         const worker = async () => {
-            while (!disposed && items === candidates()) {
+            while (!disposed) {
                 const next = queue.shift();
-                if (!next) return;
+                if (!next || !candidates().includes(next)) return;
                 await preview(next, true);
             }
         };

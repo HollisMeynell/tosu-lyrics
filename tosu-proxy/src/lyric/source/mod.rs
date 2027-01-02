@@ -18,7 +18,7 @@ use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 pub use soda::SodaLyricSource;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use tracing::debug;
 
@@ -561,16 +561,11 @@ impl MatchQuery {
     pub async fn best_lyric(
         &self,
         ranked: &[RankedSong<'_>],
-    ) -> Result<Option<(&'static str, String, Lyric)>> {
-        let mut counts = HashMap::new();
+    ) -> Result<Option<(i32, String, Lyric)>> {
         let candidates: Vec<_> = ranked
             .iter()
             .filter(|item| item.eligible)
-            .filter(|item| {
-                let count = counts.entry(item.source).or_insert(0);
-                *count += 1;
-                *count <= FETCH_LIMIT_PER_SOURCE
-            })
+            .take(FETCH_LIMIT_PER_SOURCE)
             .collect();
         let mut best = None;
         let mut failure = None;
@@ -611,13 +606,13 @@ impl MatchQuery {
                 );
                 let score = item.score + quality;
                 if score > best_score {
-                    best = Some((item.source, item.song.key.clone(), fetched));
+                    best = Some((item.song.key.clone(), fetched));
                     best_score = score;
                 }
             }
         }
         match (best, failure) {
-            (Some((source, key, fetched)), _) => Ok(Some((source, key, fetched.lyric.clone()))),
+            (Some((key, fetched)), _) => Ok(Some((best_score, key, fetched.lyric.clone()))),
             (None, Some(err)) => Err(err),
             (None, None) => Ok(None),
         }
